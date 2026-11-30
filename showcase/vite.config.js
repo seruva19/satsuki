@@ -60,6 +60,7 @@ export default defineConfig({
   server: {
     host: '127.0.0.1',
     port: 4179,
+    allowedHosts: ['.colab.googleusercontent.com', 'localhost', '127.0.0.1'],
     fs: { allow: [repoRoot] },
   },
   worker: { format: 'es' },
