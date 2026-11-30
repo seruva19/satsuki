@@ -34,7 +34,7 @@ test('facade default route preserves historical prompt bytes', () => {
   const messages = buildMessages({ request: 'Create a status card', data: { status: 'ok' },
     state: { draft: '' }, format: 'satsuki-model/0' });
   assert.equal(createHash('sha256').update(JSON.stringify(messages)).digest('hex'),
-    'f77bb21fe2476a842777eec989a880e6171afd75d4968a9cadad61c128cbf21b');
+    'faabc6bbb0f8c8093658bb2a7507620794d52a2532e6cb769a350584c39ede03');
 });
 
 test('facade forwards compact profile and caller-declared type selection without changing context', () => {

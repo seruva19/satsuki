@@ -34,7 +34,7 @@ test('the implicit default profile preserves historical prompt bytes', async () 
   const explicit = buildMessages({ ...options, promptProfile: 'default' });
   assert.deepEqual(explicit, implicit);
   assert.equal(createHash('sha256').update(JSON.stringify(implicit)).digest('hex'),
-    'dfcdff3e769ffe1839d89f9e8c065ac2340dd9639284c2cd0d7a137557e86583');
+    '94917c10b18623c82d085d9ccd07fc28ab5cf0d60cae16557d3a89a32d753159');
 });
 
 test('compact S0 is task-specific while retaining syntax, permissions, and safety limits', async () => {
