@@ -88,6 +88,14 @@ ui.render({
 npm test
 ```
 
+## Roadmap
+
+- Standalone `satsuki.js` browser library
+- Faster WebGPU inference and streaming
+- Richer composable UI component catalogs
+- Declarative streaming 3D WebGL/Canvas renderer
+- Live-editable interactive scenes
+
 ## Models and datasets
 
 - Model weights (BF16 teacher, KL-QAT BF16, and WebGPU INT4): [AkaneTendo25/satsuki-qwen3-0.6b](https://huggingface.co/AkaneTendo25/satsuki-qwen3-0.6b)
