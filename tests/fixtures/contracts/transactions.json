@@ -1,0 +1,23 @@
+{
+  "contract":"transaction-target/1",
+  "base":{"catalogId":"fixture","catalogRevision":1,"uiRevision":4,"stateRevision":9},
+  "staleCases":[
+    {"current":{"catalogId":"fixture","catalogRevision":1,"uiRevision":5,"stateRevision":9},"status":"stale"},
+    {"current":{"catalogId":"fixture","catalogRevision":1,"uiRevision":4,"stateRevision":10},"status":"stale"},
+    {"current":{"catalogId":"fixture","catalogRevision":2,"uiRevision":4,"stateRevision":9},"status":"stale"}
+  ],
+  "identityCases":[
+    {"operation":"set","beforeId":"volume","expectedId":"volume"},
+    {"operation":"move","beforeId":"volume","expectedId":"volume"},
+    {"operation":"replaceSameType","beforeId":"volume","expectedId":"volume"},
+    {"operation":"replaceDifferentType","beforeId":"volume","expectedFreshId":true}
+  ],
+  "preservationCases":[
+    {"case":"failed-second-action","sceneUnchanged":true,"hostStateUnchanged":true,"localStateUnchanged":true},
+    {"case":"two-independent-slider-groups","implicitBindingsDistinct":true},
+    {"case":"last-local-reference-removed","localKeyRemoved":true,"hostStateUnchanged":true},
+    {"case":"shared-local-reference-survives","localKeyRemoved":false},
+    {"case":"add-repeat-three","insertedCount":3,"orderPreserved":true},
+    {"case":"unchanged-set","status":"no_change","revisionsUnchanged":true}
+  ]
+}

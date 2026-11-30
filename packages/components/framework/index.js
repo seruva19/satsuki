@@ -1,0 +1,36 @@
+export {
+  minimalUiKit,
+  registerMinimalKit,
+  createMinimalCatalog,
+  minimalCatalog,
+  minimalColumnAdapter,
+  minimalRowAdapter,
+  minimalGridAdapter,
+  minimalCardAdapter,
+  minimalAccordionAdapter,
+  minimalHeadingAdapter,
+  minimalTextAdapter,
+  minimalMetricAdapter,
+  minimalBadgeAdapter,
+  minimalListAdapter,
+  minimalTableAdapter,
+  minimalCalloutAdapter,
+  minimalProgressAdapter,
+  minimalAvatarAdapter,
+  minimalDividerAdapter,
+  minimalCodeAdapter,
+  minimalTimelineAdapter,
+  minimalChartAdapter,
+  minimalButtonAdapter,
+  minimalInputAdapter,
+  minimalToggleAdapter,
+  minimalSliderAdapter,
+  minimalSelectAdapter,
+  minimalTabsAdapter,
+} from './minimal.js';
+
+export {
+  createSatsukiAmbientCanvas,
+  SATSUKI_PALETTES,
+} from './canvas.js';
+

@@ -1,0 +1,20 @@
+node_modules/
+dist/
+artifacts/
+*.local
+__pycache__/
+.pytest_cache/
+scratch/
+_tmp/
+.venv/
+venv/
+.env
+.env.*
+!.env.example
+*.log
+
+# Local session history; source and reproducible benchmarks remain versionable.
+STATE.md
+STATE_ARCHIVE.md
+HANDOFF.md
+.private/

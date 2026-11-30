@@ -1,0 +1,39 @@
+{
+  "name": "@satsuki/components",
+  "version": "0.1.0",
+  "type": "module",
+  "private": false,
+  "files": [
+    "ui",
+    "framework",
+    "styles"
+  ],
+  "exports": {
+    ".": "./ui/index.js",
+    "./framework/canvas.js": "./framework/canvas.js",
+    "./framework/index.js": "./framework/index.js",
+    "./framework/minimal.js": "./framework/minimal.js",
+    "./styles/minimal.css": "./styles/minimal.css",
+    "./styles/theme.css": "./styles/theme.css",
+    "./ui/catalog.js": "./ui/catalog.js",
+    "./ui/checkpoint-abi.js": "./ui/checkpoint-abi.js",
+    "./ui/checkpoint-profile.js": "./ui/checkpoint-profile.js",
+    "./ui/create-recipes.js": "./ui/create-recipes.js",
+    "./ui/containers.js": "./ui/containers.js",
+    "./ui/controls.js": "./ui/controls.js",
+    "./ui/descriptors.js": "./ui/descriptors.js",
+    "./ui/display.js": "./ui/display.js",
+    "./ui/index.js": "./ui/index.js",
+    "./ui/plan-recipes.js": "./ui/plan-recipes.js",
+    "./ui/prompt-fixtures.js": "./ui/prompt-fixtures.js",
+    "./ui/utils.js": "./ui/utils.js"
+  },
+  "dependencies": {
+    "@satsuki/ir": "0.1.0",
+    "@satsuki/renderer": "0.1.0"
+  },
+  "types": "./ui/index.d.ts",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

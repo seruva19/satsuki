@@ -1,0 +1,45 @@
+{
+  "name": "satsuki-ui",
+  "version": "0.1.0",
+  "type": "module",
+  "private": false,
+  "files": [
+    "adapter",
+    "library",
+    "platform",
+    "*.js",
+    "*.d.ts",
+    "styles"
+  ],
+  "exports": {
+    ".": "./index.js",
+    "./adapter/generation.js": "./adapter/generation.js",
+    "./adapter/index.js": "./adapter/index.js",
+    "./adapter/request-policy.js": "./adapter/request-policy.js",
+    "./index.js": "./index.js",
+    "./library/capabilities.js": "./library/capabilities.js",
+    "./library/edit-operations.js": "./library/edit-operations.js",
+    "./library/index.js": "./library/index.js",
+    "./library/prompt.js": "./library/prompt.js",
+    "./library": "./library/index.js",
+    "./adapter": "./adapter/index.js",
+    "./ui": "./ui.js",
+    "./styles/*": "./styles/*",
+    "./renderer": "./renderer.js",
+    "./compiler": "./compiler.js",
+    "./inference": "./inference.js",
+    "./ir": "./ir.js",
+    "./persistence": "./persistence.js"
+  },
+  "dependencies": {
+    "@satsuki/ir": "0.1.0",
+    "@satsuki/compiler": "0.1.0",
+    "@satsuki/renderer": "0.1.0",
+    "@satsuki/inference": "0.1.0",
+    "@satsuki/components": "0.1.0"
+  },
+  "types": "./index.d.ts",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

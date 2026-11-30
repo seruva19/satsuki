@@ -1,0 +1,72 @@
+{
+  "version": "satsuki-capabilities/1",
+  "catalogId": "gauge-fixture",
+  "revision": 1,
+  "formats": [
+    "satsuki-ir/1",
+    "satsuki-ast/1",
+    "satsuki-edit/1"
+  ],
+  "limits": {
+    "maxDepth": 32,
+    "maxNodes": 500,
+    "maxOperations": 32,
+    "maxRepeat": 12,
+    "maxStringLength": 4096,
+    "maxResponseBytes": 262144
+  },
+  "types": {
+    "gauge": {
+      "version": 1,
+      "description": "Numeric read-only gauge",
+      "generation": true,
+      "lowering": "identity",
+      "children": "none",
+      "repeat": true,
+      "properties": {
+        "label": {
+          "type": "string",
+          "required": false
+        },
+        "value": {
+          "type": "number",
+          "required": false
+        },
+        "max": {
+          "type": "number",
+          "required": false,
+          "default": 100,
+          "minimum": 1
+        }
+      },
+      "bindings": {
+        "bind": {
+          "valueProperty": "value",
+          "type": "number",
+          "direction": "read"
+        }
+      },
+      "events": {}
+    },
+    "column": {
+      "version": 1,
+      "description": "Ordered vertical container",
+      "generation": true,
+      "lowering": "identity",
+      "children": "ordered",
+      "repeat": false,
+      "properties": {},
+      "bindings": {},
+      "events": {}
+    }
+  },
+  "bindings": [
+    {
+      "path": "metrics.load",
+      "namespace": "data",
+      "type": "number",
+      "writable": false
+    }
+  ],
+  "actions": {}
+}

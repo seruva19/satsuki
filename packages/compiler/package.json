@@ -1,0 +1,29 @@
+{
+  "name": "@satsuki/compiler",
+  "version": "0.1.0",
+  "type": "module",
+  "private": false,
+  "files": [
+    "compiler",
+    "experimental"
+  ],
+  "exports": {
+    ".": "./compiler/index.js",
+    "./compiler/allocator.js": "./compiler/allocator.js",
+    "./compiler/create-recipes.js": "./compiler/create-recipes.js",
+    "./compiler/expander.js": "./compiler/expander.js",
+    "./compiler/grammar.js": "./compiler/grammar.js",
+    "./compiler/index.js": "./compiler/index.js",
+    "./compiler/model-ir.js": "./compiler/model-ir.js",
+    "./compiler/prompt.js": "./compiler/prompt.js",
+    "./experimental/edit-operations.js": "./experimental/edit-operations.js"
+  },
+  "dependencies": {
+    "@satsuki/ir": "0.1.0",
+    "jsonc-parser": "3.3.1"
+  },
+  "types": "./compiler/index.d.ts",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

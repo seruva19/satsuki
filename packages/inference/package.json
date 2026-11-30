@@ -1,0 +1,38 @@
+{
+  "name": "@satsuki/inference",
+  "version": "0.1.0",
+  "type": "module",
+  "private": false,
+  "files": [
+    "inference"
+  ],
+  "exports": {
+    ".": "./inference/client.js",
+    "./inference/client.js": "./inference/client.js",
+    "./inference/browser-cache-storage.js": "./inference/browser-cache-storage.js",
+    "./inference/eidos-prefix.js": "./inference/eidos-prefix.js",
+    "./inference/gpu.js": "./inference/gpu.js",
+    "./inference/guardrails.js": "./inference/guardrails.js",
+    "./inference/decoder-diagnostic.js": "./inference/decoder-diagnostic.js",
+    "./inference/json-decoding.js": "./inference/json-decoding.js",
+    "./inference/json-prefix.js": "./inference/json-prefix.js",
+    "./inference/model-identity.js": "./inference/model-identity.js",
+    "./inference/model-request.js": "./inference/model-request.js",
+    "./inference/release-assets.js": "./inference/release-assets.js",
+    "./inference/verified-transformers-assets.js": "./inference/verified-transformers-assets.js",
+    "./inference/satsuki-prefix.js": "./inference/satsuki-prefix.js",
+    "./inference/ui-constraints.js": "./inference/ui-constraints.js",
+    "./inference/worker-stage-receipt.js": "./inference/worker-stage-receipt.js",
+    "./inference/worker-failure-receipt.js": "./inference/worker-failure-receipt.js",
+    "./inference/worker-decoding.js": "./inference/worker-decoding.js",
+    "./inference/worker.js": "./inference/worker.js"
+  },
+  "dependencies": {
+    "@satsuki/ir": "0.1.0",
+    "@huggingface/transformers": "4.3.1"
+  },
+  "types": "./inference/client.d.ts",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

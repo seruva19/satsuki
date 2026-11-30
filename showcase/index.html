@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Satsuki</title>
+  <link rel="stylesheet" href="./showcase.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-dot"></span>
+      <span class="brand-name">Satsuki</span>
+      <span class="brand-tag">Qwen3-0.6B · QAT INT4 WebGPU</span>
+    </div>
+    <div class="topbar-right">
+      <span id="status-pill" class="pill pill-idle">Idle</span>
+      <button id="load-btn" class="btn btn-primary btn-sm" type="button">Load Model</button>
+      <div class="segmented view-toggle" role="radiogroup" aria-label="View mode">
+        <label><input type="radio" name="view" value="present" /><span>Present</span></label>
+        <label><input type="radio" name="view" value="inspect" checked /><span>Inspect</span></label>
+      </div>
+    </div>
+    <div id="progress-track" class="progress-track" hidden>
+      <div id="progress-fill" class="progress-fill"></div>
+    </div>
+  </header>
+
+  <main class="layout">
+    <aside class="panel-controls">
+      <form id="prompt-form" class="prompt-form">
+        <div class="mode-row">
+          <div class="segmented" role="radiogroup" aria-label="Mode">
+            <label><input type="radio" name="mode" value="create" checked /><span>Create</span></label>
+            <label><input type="radio" name="mode" value="edit" /><span>Edit</span></label>
+          </div>
+          <button id="reset-btn" class="btn btn-ghost" type="button" title="Clear canvas">Clear</button>
+        </div>
+
+        <textarea
+          id="prompt-input"
+          rows="4"
+          placeholder="Describe a UI to build, or click a preset below..."
+        ></textarea>
+
+        <div class="action-row">
+          <button id="run-btn" class="btn btn-primary btn-wide" type="submit" disabled>Generate UI</button>
+          <span id="latency" class="meta-text"></span>
+        </div>
+      </form>
+
+      <aside id="metrics-bar" class="metrics-bar" aria-label="Performance metrics">
+        <div class="section-label metrics-heading">Metrics</div>
+        <div class="metrics-grid">
+          <div class="metric-item"><span class="metric-label">Device</span><strong id="m-gpu" class="metric-val">—</strong></div>
+          <div class="metric-item"><span class="metric-label">Latency</span><strong id="m-latency" class="metric-val">—</strong></div>
+          <div class="metric-item"><span class="metric-label">Throughput</span><strong id="m-tps" class="metric-val">—</strong></div>
+          <div class="metric-item"><span class="metric-label">Output</span><strong id="m-tokens" class="metric-val">—</strong></div>
+          <div class="metric-item"><span class="metric-label">Compile</span><strong id="m-compile" class="metric-val">—</strong></div>
+          <div class="metric-item"><span class="metric-label">Renders</span><strong id="m-runs" class="metric-val">0</strong></div>
+          <div class="metric-item"><span class="metric-label">Trigger</span><strong id="m-trigger" class="metric-val">Manual</strong></div>
+        </div>
+      </aside>
+
+      <section class="presets">
+        <div class="section-head">
+          <div class="section-label">Create prompts</div>
+          <button id="shuffle-btn" class="btn-icon" type="button" title="Generate fresh random prompts">↻ Shuffle</button>
+        </div>
+        <div id="create-presets" class="chip-grid"></div>
+        <div class="section-label" style="margin-top: 14px;">Follow-up edits</div>
+        <div id="edit-presets" class="chip-grid"></div>
+      </section>
+
+      <details class="inspector" open>
+        <summary>Inspector · DSL, State &amp; Actions</summary>
+        <div class="inspector-body">
+          <div class="inspector-block">
+            <div class="mini-label">Generated Plan DSL</div>
+            <pre id="dsl-out" class="code-box">—</pre>
+          </div>
+          <div class="inspector-block">
+            <div class="mini-label">Live Bound State</div>
+            <pre id="state-out" class="code-box">{}</pre>
+          </div>
+          <div class="inspector-block">
+            <div class="mini-label">Action Events</div>
+            <pre id="action-log" class="code-box">No actions triggered yet.</pre>
+          </div>
+        </div>
+      </details>
+    </aside>
+
+    <section class="panel-stage">
+      <div id="banner" class="banner" hidden></div>
+      <div id="canvas" class="stage-canvas" hidden></div>
+      <div id="action-toast" class="action-toast" hidden></div>
+    </section>
+  </main>
+
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

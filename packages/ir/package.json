@@ -1,0 +1,30 @@
+{
+  "name": "@satsuki/ir",
+  "version": "0.1.0",
+  "type": "module",
+  "private": false,
+  "files": [
+    "contracts"
+  ],
+  "exports": {
+    ".": "./contracts/schema.js",
+    "./contracts/capabilities.js": "./contracts/capabilities.js",
+    "./contracts/checkpoint-profile.js": "./contracts/checkpoint-profile.js",
+    "./contracts/create-recipes.js": "./contracts/create-recipes.js",
+    "./contracts/events.js": "./contracts/events.js",
+    "./contracts/line-grammar.js": "./contracts/line-grammar.js",
+    "./contracts/persistence.js": "./contracts/persistence.js",
+    "./contracts/scene-storage.js": "./contracts/scene-storage.js",
+    "./contracts/replay.js": "./contracts/replay.js",
+    "./contracts/recipes.js": "./contracts/recipes.js",
+    "./contracts/response.js": "./contracts/response.js",
+    "./contracts/schema.js": "./contracts/schema.js"
+  },
+  "dependencies": {
+    "jsonc-parser": "3.3.1"
+  },
+  "types": "./contracts/schema.d.ts",
+  "scripts": {
+    "test": "node --test tests/*.test.js"
+  }
+}

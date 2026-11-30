@@ -1,0 +1,19 @@
+{
+  "contract":"satsuki-response/1",
+  "valid":[
+    {"version":"satsuki-response/1","kind":"create","catalog":{"id":"gauge-fixture","revision":1},"plan":{"op":"create","layout":"column","items":[{"type":"gauge","value":42,"max":100}]}},
+    {"version":"satsuki-response/1","kind":"edit","catalog":{"id":"gauge-fixture","revision":1},"plan":{"op":"edit","actions":[{"action":"set","target":{"id":"load"},"props":{"label":"Current load"}}]}},
+    {"version":"satsuki-response/1","kind":"unsupported","catalog":{"id":"gauge-fixture","revision":1},"reason":"No export action is registered."},
+    {"version":"satsuki-response/1","kind":"ambiguous","catalog":{"id":"gauge-fixture","revision":1},"question":"Which gauge?","candidates":["load","memory"]}
+  ],
+  "invalidRaw":[
+    {"code":"duplicate_key","text":"{\"version\":\"satsuki-response/1\",\"kind\":\"create\",\"kind\":\"edit\"}"},
+    {"code":"unsupported_version","text":"{\"version\":\"satsuki-response/2\",\"kind\":\"unsupported\",\"catalog\":{\"id\":\"gauge-fixture\",\"revision\":1},\"reason\":\"Unavailable\"}"}
+  ],
+  "selectors":[
+    {"selector":{"type":"gauge","cardinality":"one"},"matches":["load","memory"],"status":"ambiguous"},
+    {"selector":{"type":"gauge","cardinality":"all"},"matches":["load","memory"],"selected":["load","memory"]},
+    {"selector":{"type":"gauge","cardinality":"index","index":1},"matches":["load","memory"],"selected":["memory"]},
+    {"selector":{"id":"missing"},"matches":[],"code":"target_not_found"}
+  ]
+}

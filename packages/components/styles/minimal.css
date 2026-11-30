@@ -1,0 +1,1365 @@
+/* ==========================================================================
+   Satsuki UI — Pure Minimalist Watercolor Design System
+   Borderless, soft translucent washes, ethereal light blooms & tactile cushions.
+   ========================================================================== */
+
+:root {
+  /* Canvas Background & Ambient Glow — Warm Washi Paper Palette */
+  --satsuki-bg: #F7F4EB;
+  --satsuki-bg-gradient:
+    radial-gradient(ellipse 80% 55% at 15% 10%, rgba(254, 240, 199, 0.75) 0%, transparent 60%),
+    radial-gradient(ellipse 70% 50% at 85% 15%, rgba(254, 224, 190, 0.60) 0%, transparent 55%),
+    radial-gradient(ellipse 85% 65% at 50% 90%, rgba(220, 245, 222, 0.50) 0%, transparent 60%),
+    #F7F4EB;
+
+  /* Surfaces & Floating Paper Planes (Warm ivory translucent layers) */
+  --satsuki-surface: rgba(255, 253, 249, 0.95);
+  --satsuki-surface-hover: rgba(255, 255, 253, 0.98);
+  --satsuki-surface-elevated: #FFFDF9;
+  --satsuki-surface-sunken: rgba(60, 46, 32, 0.05);
+
+  /* No Borders: Zero lines, boundaries defined by soft pigment contrasts */
+  --satsuki-border: transparent;
+  --satsuki-border-subtle: transparent;
+  --satsuki-border-hover: transparent;
+  --satsuki-border-focus: transparent;
+
+  /* Deep Sumi Charcoal Typography with Warm Earthen Undertones */
+  --satsuki-text: #24201b;
+  --satsuki-text-muted: #6e6457;
+  --satsuki-text-dim: #74695d;
+
+  /* Accents */
+  --satsuki-accent: #24201b;
+  --satsuki-accent-hover: #3d352b;
+  --satsuki-accent-subtle: rgba(60, 46, 32, 0.06);
+  --satsuki-accent-contrast: #ffffff;
+
+  /* Watercolor Washes & Blooms */
+  --satsuki-bloom: rgba(254, 235, 200, 0.50);
+  --satsuki-wash-primary: rgba(34, 197, 94, 0.12);
+  --satsuki-wash-secondary: rgba(217, 119, 6, 0.12);
+  --satsuki-wash-highlight: rgba(245, 158, 11, 0.14);
+
+  /* Status Colors with soft translucent watercolor fills */
+  --satsuki-success: #117a37;
+  --satsuki-success-bg: rgba(22, 163, 74, 0.10);
+  --satsuki-success-bloom: rgba(34, 197, 94, 0.35);
+
+  --satsuki-warning: #9a4d00;
+  --satsuki-warning-bg: rgba(217, 119, 6, 0.10);
+  --satsuki-warning-bloom: rgba(245, 158, 11, 0.35);
+
+  --satsuki-error: #be123c;
+  --satsuki-error-bg: rgba(225, 29, 72, 0.10);
+  --satsuki-error-bloom: rgba(244, 63, 94, 0.35);
+
+  --satsuki-sky: #0369a1;
+  --satsuki-sky-bg: rgba(2, 132, 199, 0.10);
+  --satsuki-sky-bloom: rgba(56, 189, 248, 0.35);
+
+  /* Eye-friendly warm focus ring variables */
+  --satsuki-focus-border: rgba(196, 142, 82, 0.55);
+  --satsuki-focus-ring: rgba(196, 142, 82, 0.16);
+
+  /* Silky Rounded Radii */
+  --satsuki-radius-xs: 8px;
+  --satsuki-radius-sm: 12px;
+  --satsuki-radius-md: 18px;
+  --satsuki-radius-lg: 24px;
+  --satsuki-radius-pill: 9999px;
+
+  /* Typography */
+  --satsuki-font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --satsuki-font-serif: 'Instrument Serif', Georgia, serif;
+  --satsuki-font-mono: 'JetBrains Mono', ui-monospace, Menlo, Consolas, monospace;
+
+  /* Soft Ambient Diffusion Shadows */
+  --satsuki-shadow-subtle: 0 4px 20px -2px rgba(45, 38, 30, 0.03);
+  --satsuki-shadow-card:
+    0 20px 40px -15px rgba(45, 38, 30, 0.05),
+    0 0 35px var(--satsuki-bloom);
+  --satsuki-shadow-elevated:
+    0 28px 56px -16px rgba(45, 38, 30, 0.08),
+    0 0 50px var(--satsuki-bloom);
+  --satsuki-shadow-button:
+    0 8px 20px -4px rgba(45, 38, 30, 0.08),
+    0 0 16px var(--satsuki-bloom);
+
+  /* Backward Compatibility Aliases for --sm-* */
+  --sm-bg: var(--satsuki-bg);
+  --sm-bg-gradient: var(--satsuki-bg-gradient);
+  --sm-surface: var(--satsuki-surface);
+  --sm-surface-hover: var(--satsuki-surface-hover);
+  --sm-surface-elevated: var(--satsuki-surface-elevated);
+  --sm-border: var(--satsuki-border);
+  --sm-border-subtle: var(--satsuki-border-subtle);
+  --sm-border-hover: var(--satsuki-border-hover);
+  --sm-border-focus: var(--satsuki-border-focus);
+  --sm-text: var(--satsuki-text);
+  --sm-text-muted: var(--satsuki-text-muted);
+  --sm-text-dim: var(--satsuki-text-dim);
+  --sm-accent: var(--satsuki-accent);
+  --sm-accent-hover: var(--satsuki-accent-hover);
+  --sm-accent-subtle: var(--satsuki-accent-subtle);
+  --sm-accent-contrast: var(--satsuki-accent-contrast);
+  --sm-success: var(--satsuki-success);
+  --sm-success-bg: var(--satsuki-success-bg);
+  --sm-success-border: transparent;
+  --sm-warning: var(--satsuki-warning);
+  --sm-warning-bg: var(--satsuki-warning-bg);
+  --sm-warning-border: transparent;
+  --sm-error: var(--satsuki-error);
+  --sm-error-bg: var(--satsuki-error-bg);
+  --sm-error-border: transparent;
+  --sm-sky: var(--satsuki-sky);
+  --sm-sky-bg: var(--satsuki-sky-bg);
+  --sm-sky-border: transparent;
+  --sm-radius-xs: var(--satsuki-radius-xs);
+  --sm-radius-sm: var(--satsuki-radius-sm);
+  --sm-radius-md: var(--satsuki-radius-md);
+  --sm-radius-lg: var(--satsuki-radius-lg);
+  --sm-radius-pill: var(--satsuki-radius-pill);
+  --sm-font-sans: var(--satsuki-font-sans);
+  --sm-font-serif: var(--satsuki-font-serif);
+  --sm-font-mono: var(--satsuki-font-mono);
+  --sm-shadow-subtle: var(--satsuki-shadow-subtle);
+  --sm-shadow-card: var(--satsuki-shadow-card);
+  --sm-shadow-elevated: var(--satsuki-shadow-elevated);
+  --sm-shadow-float: var(--satsuki-shadow-elevated);
+  --sm-watercolor-glow: var(--satsuki-bloom);
+}
+
+/* ==========================================================================
+   Satsuki Soft Watercolor Palettes (Borderless & Airy)
+   ========================================================================== */
+
+[data-satsuki-palette="meadow"],
+:root:not([data-satsuki-palette]) {
+  --satsuki-bg: #F7F4EB;
+  --satsuki-bloom: rgba(254, 235, 200, 0.50);
+  --satsuki-wash-primary: rgba(22, 163, 74, 0.12);
+  --satsuki-success: #117a37;
+}
+
+[data-satsuki-palette="dawn"] {
+  --satsuki-bg: #FAF4EE;
+  --satsuki-surface: rgba(255, 252, 248, 0.78);
+  --satsuki-surface-hover: rgba(255, 255, 255, 0.94);
+  --satsuki-surface-sunken: rgba(78, 42, 24, 0.04);
+  --satsuki-text: #2a201a;
+  --satsuki-accent: #c2410c;
+  --satsuki-accent-hover: #9a3412;
+  --satsuki-accent-subtle: rgba(234, 88, 12, 0.08);
+  --satsuki-bloom: rgba(254, 215, 170, 0.45);
+  --satsuki-wash-primary: rgba(234, 88, 12, 0.12);
+  --satsuki-success: #c2410c;
+  --satsuki-success-bg: rgba(234, 88, 12, 0.10);
+  --satsuki-sky: #c2410c;
+  --satsuki-sky-bg: rgba(234, 88, 12, 0.10);
+}
+
+[data-satsuki-palette="twilight"],
+[data-satsuki-theme="dark"],
+[data-theme="dark"],
+:root[data-theme="dark"],
+body[data-satsuki-theme="dark"],
+.dark {
+  /* Warm Obsidian & Roasted Charcoal Base (Zero harsh blue glare) */
+  --satsuki-bg: #151413;
+  --satsuki-bg-gradient:
+    radial-gradient(ellipse 80% 55% at 20% 12%, rgba(65, 48, 34, 0.28) 0%, transparent 60%),
+    radial-gradient(ellipse 70% 50% at 85% 18%, rgba(55, 38, 48, 0.22) 0%, transparent 55%),
+    radial-gradient(ellipse 85% 65% at 50% 90%, rgba(30, 48, 38, 0.18) 0%, transparent 60%),
+    #151413;
+  --satsuki-surface: rgba(28, 26, 24, 0.88);
+  --satsuki-surface-hover: rgba(36, 33, 30, 0.95);
+  --satsuki-surface-elevated: #22201D;
+  --satsuki-surface-sunken: rgba(0, 0, 0, 0.25);
+  --satsuki-border-subtle: rgba(255, 245, 230, 0.07);
+  --satsuki-text: #EDE7DE;
+  --satsuki-text-muted: #A09688;
+  --satsuki-text-dim: #A09688;
+  --satsuki-accent: #EDE7DE;
+  --satsuki-accent-hover: #FFFFFF;
+  --satsuki-accent-subtle: rgba(255, 245, 230, 0.08);
+  --satsuki-accent-contrast: #151413;
+  --satsuki-bloom: rgba(230, 168, 85, 0.20);
+  --satsuki-wash-primary: rgba(230, 168, 85, 0.12);
+  --satsuki-success: #68B88B;
+  --satsuki-success-bg: rgba(104, 184, 139, 0.12);
+  --satsuki-warning: #E6A855;
+  --satsuki-warning-bg: rgba(230, 168, 85, 0.12);
+  --satsuki-error: #E06C75;
+  --satsuki-error-bg: rgba(224, 108, 117, 0.12);
+  --satsuki-sky: #7AA2F7;
+  --satsuki-sky-bg: rgba(122, 162, 247, 0.12);
+  --satsuki-focus-border: rgba(230, 168, 85, 0.50);
+  --satsuki-focus-ring: rgba(230, 168, 85, 0.16);
+  --satsuki-shadow-subtle: 0 4px 20px rgba(0, 0, 0, 0.35);
+  --satsuki-shadow-card:
+    0 20px 48px -12px rgba(0, 0, 0, 0.55),
+    0 0 40px var(--satsuki-bloom);
+  --satsuki-shadow-elevated:
+    0 28px 64px -16px rgba(0, 0, 0, 0.70),
+    0 0 55px var(--satsuki-bloom);
+}
+
+[data-satsuki-theme="light"],
+[data-theme="light"],
+:root[data-theme="light"],
+body[data-satsuki-theme="light"] {
+  --satsuki-bg: #F7F4EB;
+  --satsuki-bg-gradient:
+    radial-gradient(ellipse 80% 55% at 15% 10%, rgba(254, 240, 199, 0.75) 0%, transparent 60%),
+    radial-gradient(ellipse 70% 50% at 85% 15%, rgba(254, 224, 190, 0.60) 0%, transparent 55%),
+    radial-gradient(ellipse 85% 65% at 50% 90%, rgba(220, 245, 222, 0.50) 0%, transparent 60%),
+    #F7F4EB;
+  --satsuki-surface: rgba(255, 253, 249, 0.95);
+  --satsuki-surface-hover: rgba(255, 255, 253, 0.98);
+  --satsuki-surface-elevated: #FFFDF9;
+  --satsuki-surface-sunken: rgba(60, 46, 32, 0.05);
+  --satsuki-text: #24201b;
+  --satsuki-text-muted: #6e6457;
+  --satsuki-text-dim: #74695d;
+  --satsuki-accent: #24201b;
+  --satsuki-accent-hover: #3d352b;
+  --satsuki-accent-subtle: rgba(60, 46, 32, 0.06);
+  --satsuki-accent-contrast: #ffffff;
+  --satsuki-bloom: rgba(254, 235, 200, 0.50);
+  --satsuki-wash-primary: rgba(34, 197, 94, 0.12);
+  --satsuki-success: #117a37;
+  --satsuki-success-bg: rgba(22, 163, 74, 0.10);
+  --satsuki-warning: #9a4d00;
+  --satsuki-warning-bg: rgba(217, 119, 6, 0.10);
+  --satsuki-error: #be123c;
+  --satsuki-error-bg: rgba(225, 29, 72, 0.10);
+  --satsuki-sky: #0369a1;
+  --satsuki-sky-bg: rgba(2, 132, 199, 0.10);
+  --satsuki-shadow-subtle: 0 4px 20px -2px rgba(45, 38, 30, 0.03);
+  --satsuki-shadow-card:
+    0 20px 40px -15px rgba(45, 38, 30, 0.05),
+    0 0 35px var(--satsuki-bloom);
+  --satsuki-shadow-elevated:
+    0 28px 56px -16px rgba(45, 38, 30, 0.08),
+  --satsuki-focus-border: rgba(196, 142, 82, 0.55);
+  --satsuki-focus-ring: rgba(196, 142, 82, 0.16);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root[data-theme="auto"] {
+    --satsuki-bg: #151413;
+    --satsuki-bg-gradient:
+      radial-gradient(ellipse 80% 55% at 20% 12%, rgba(65, 48, 34, 0.28) 0%, transparent 60%),
+      radial-gradient(ellipse 70% 50% at 85% 18%, rgba(55, 38, 48, 0.22) 0%, transparent 55%),
+      radial-gradient(ellipse 85% 65% at 50% 90%, rgba(30, 48, 38, 0.18) 0%, transparent 60%),
+      #151413;
+    --satsuki-surface: rgba(28, 26, 24, 0.88);
+    --satsuki-surface-hover: rgba(36, 33, 30, 0.95);
+    --satsuki-surface-elevated: #22201D;
+    --satsuki-surface-sunken: rgba(0, 0, 0, 0.25);
+    --satsuki-border-subtle: rgba(255, 245, 230, 0.07);
+    --satsuki-text: #EDE7DE;
+    --satsuki-text-muted: #A09688;
+    --satsuki-text-dim: #A09688;
+    --satsuki-accent: #EDE7DE;
+    --satsuki-accent-hover: #FFFFFF;
+    --satsuki-accent-subtle: rgba(255, 245, 230, 0.08);
+    --satsuki-accent-contrast: #151413;
+    --satsuki-bloom: rgba(230, 168, 85, 0.20);
+    --satsuki-wash-primary: rgba(230, 168, 85, 0.12);
+    --satsuki-success: #68B88B;
+    --satsuki-success-bg: rgba(104, 184, 139, 0.12);
+    --satsuki-warning: #E6A855;
+    --satsuki-warning-bg: rgba(230, 168, 85, 0.12);
+    --satsuki-error: #E06C75;
+    --satsuki-error-bg: rgba(224, 108, 117, 0.12);
+    --satsuki-sky: #7AA2F7;
+    --satsuki-sky-bg: rgba(122, 162, 247, 0.12);
+    --satsuki-focus-border: rgba(230, 168, 85, 0.50);
+    --satsuki-focus-ring: rgba(230, 168, 85, 0.16);
+    --satsuki-shadow-subtle: 0 4px 20px rgba(0, 0, 0, 0.35);
+    --satsuki-shadow-card:
+      0 20px 48px -12px rgba(0, 0, 0, 0.55),
+      0 0 40px var(--satsuki-bloom);
+    --satsuki-shadow-elevated:
+      0 28px 64px -16px rgba(0, 0, 0, 0.70),
+      0 0 55px var(--satsuki-bloom);
+  }
+}
+
+
+
+/* ==========================================================================
+   Base Reset & Layout
+   ========================================================================== */
+
+* {
+  box-sizing: border-box;
+}
+
+.satsuki-theme-minimal,
+[data-satsuki-theme="minimal"] {
+  font-family: var(--satsuki-font-sans);
+  color: var(--satsuki-text);
+  line-height: 1.6;
+}
+
+/* Ambient Canvas Layer */
+.satsuki-ambient-canvas {
+  position: fixed;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0.85;
+  transition: opacity 0.4s ease;
+}
+
+/* --- Containers --- */
+.satsuki-column {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: 100%;
+}
+
+.satsuki-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  width: 100%;
+}
+
+.satsuki-grid {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(var(--satsuki-columns, 2), minmax(0, 1fr));
+  width: 100%;
+}
+
+.satsuki-grid-3 {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}
+
+.satsuki-grid-2 {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+}
+
+@media (max-width: 768px) {
+  .satsuki-grid-3, .satsuki-grid-2, .satsuki-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ==========================================================================
+   BORDERLESS FLOATING CARDS (Paper Planes with Soft Bloom)
+   ========================================================================== */
+
+.satsuki-card {
+  position: relative;
+  border: none !important;
+  background: var(--satsuki-surface);
+  border-radius: var(--satsuki-radius-lg);
+  padding: 24px;
+  box-shadow: var(--satsuki-shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
+}
+
+.satsuki-card:hover {
+  background: var(--satsuki-surface-hover);
+  transform: translateY(-2px);
+  box-shadow: var(--satsuki-shadow-elevated);
+}
+
+.satsuki-card.interactive,
+.satsuki-card.satsuki-variant-interactive {
+  cursor: pointer;
+}
+
+.satsuki-card.interactive:hover,
+.satsuki-card.satsuki-variant-interactive:hover {
+  transform: translateY(-3px) scale(1.005);
+}
+
+/* ==========================================================================
+   MINIMALIST WATERCOLOR BUTTONS WITHOUT BORDERS
+   Pleasant tactile washes, silky pills, smooth organic hover blooms
+   ========================================================================== */
+
+.satsuki-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  border: none !important;
+  outline: none;
+  font-family: var(--satsuki-font-sans);
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  padding: 10px 20px;
+  border-radius: var(--satsuki-radius-pill);
+  cursor: pointer;
+  user-select: none;
+  background: var(--satsuki-surface-sunken);
+  color: var(--satsuki-text);
+  box-shadow: var(--satsuki-shadow-subtle);
+  transition: all 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+  position: relative;
+}
+
+.satsuki-button:hover {
+  background: rgba(45, 38, 30, 0.08);
+  color: var(--satsuki-text);
+  transform: translateY(-1.5px) scale(1.02);
+  box-shadow: var(--satsuki-shadow-button);
+}
+
+.satsuki-button:active {
+  transform: translateY(1px) scale(0.97);
+  box-shadow: none;
+}
+
+/* Primary Button: Deep saturated watercolor wash with soft pigment bloom */
+.satsuki-button.primary,
+.satsuki-button.satsuki-variant-primary,
+.satsuki-button-primary {
+  background: linear-gradient(135deg, #15803d 0%, #166534 100%);
+  color: #ffffff;
+  box-shadow: 0 8px 24px -4px rgba(22, 163, 74, 0.40);
+}
+
+[data-satsuki-palette="dawn"] .satsuki-button.primary,
+[data-satsuki-palette="dawn"] .satsuki-button.satsuki-variant-primary,
+[data-satsuki-palette="dawn"] .satsuki-button-primary {
+  background: linear-gradient(135deg, #ea580c 0%, #c2410c 100%);
+  box-shadow: 0 8px 24px -4px rgba(234, 88, 12, 0.40);
+}
+
+[data-satsuki-palette="twilight"] .satsuki-button.primary,
+[data-satsuki-palette="twilight"] .satsuki-button.satsuki-variant-primary,
+[data-satsuki-palette="twilight"] .satsuki-button-primary {
+  background: linear-gradient(135deg, #0284c7 0%, #0369a1 100%);
+  box-shadow: 0 8px 24px -4px rgba(56, 189, 248, 0.35);
+}
+
+.satsuki-button.primary:hover,
+.satsuki-button.satsuki-variant-primary:hover,
+.satsuki-button-primary:hover {
+  filter: brightness(1.06);
+  transform: translateY(-2px) scale(1.03);
+  box-shadow: 0 12px 28px -4px rgba(22, 163, 74, 0.50);
+}
+
+/* Ghost Button: Translucent bloom */
+.satsuki-button.ghost,
+.satsuki-button.satsuki-variant-ghost {
+  background: transparent;
+  color: var(--satsuki-text-muted);
+  box-shadow: none;
+}
+
+.satsuki-button.ghost:hover,
+.satsuki-button.satsuki-variant-ghost:hover {
+  background: var(--satsuki-surface-sunken);
+  color: var(--satsuki-text);
+  transform: translateY(-1px);
+}
+
+/* Danger Button: Petal rose wash */
+.satsuki-button.danger,
+.satsuki-button.satsuki-variant-danger {
+  background: var(--satsuki-error-bg);
+  color: var(--satsuki-error);
+  box-shadow: 0 4px 16px -2px rgba(225, 29, 72, 0.20);
+}
+
+.satsuki-button.danger:hover,
+.satsuki-button.satsuki-variant-danger:hover {
+  background: rgba(225, 29, 72, 0.18);
+  box-shadow: 0 8px 24px -2px rgba(225, 29, 72, 0.30);
+  transform: translateY(-1.5px) scale(1.02);
+}
+
+/* ==========================================================================
+   BORDERLESS CONTROLS (Toggles, Sliders, Inputs, Selects, Tabs)
+   ========================================================================== */
+
+/* Toggle Switch: Borderless pill track with glowing pebble thumb */
+.satsuki-toggle-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--satsuki-text);
+  user-select: none;
+}
+
+.satsuki-toggle {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+.satsuki-toggle-track {
+  position: relative;
+  display: inline-block;
+  width: 44px;
+  height: 26px;
+  border: none !important;
+  background: var(--satsuki-surface-sunken);
+  border-radius: var(--satsuki-radius-pill);
+  transition: all 0.26s cubic-bezier(0.34, 1.56, 0.64, 1);
+  flex-shrink: 0;
+}
+
+.satsuki-toggle-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: 20px;
+  height: 20px;
+  border: none !important;
+  background: #ffffff;
+  border-radius: 50%;
+  box-shadow: 0 2px 8px rgba(45, 38, 30, 0.16);
+  transition: transform 0.26s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.satsuki-toggle:checked + .satsuki-toggle-track {
+  background: var(--satsuki-success);
+  box-shadow: 0 0 18px var(--satsuki-bloom);
+}
+
+.satsuki-toggle:checked + .satsuki-toggle-track .satsuki-toggle-thumb {
+  transform: translateX(18px);
+  background: #ffffff;
+}
+
+/* Slider: Borderless track with soft dewdrop handle */
+.satsuki-slider-label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--satsuki-text);
+  width: 100%;
+}
+
+.satsuki-slider-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.satsuki-slider-value-display {
+  font-family: var(--satsuki-font-mono);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--satsuki-text);
+  padding: 3px 10px;
+  border: none !important;
+  background: var(--satsuki-surface-sunken);
+  border-radius: var(--satsuki-radius-pill);
+}
+
+.satsuki-slider {
+  width: 100%;
+  border: none !important;
+  appearance: none;
+  height: 8px;
+  background: var(--satsuki-surface-sunken);
+  border-radius: var(--satsuki-radius-pill);
+  cursor: pointer;
+  margin: 6px 0;
+  outline: none;
+}
+
+.satsuki-slider::-webkit-slider-thumb {
+  appearance: none;
+  width: 22px;
+  height: 22px;
+  border: none !important;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 3px 10px rgba(45, 38, 30, 0.16), 0 0 16px var(--satsuki-bloom);
+  cursor: grab;
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.satsuki-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.22);
+}
+
+/* Input: Sunken paper cushion without borders */
+.satsuki-input-label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--satsuki-text);
+  width: 100%;
+}
+
+.satsuki-input {
+  width: 100%;
+  border: none !important;
+  outline: none;
+  background: var(--satsuki-surface-sunken);
+  border-radius: var(--satsuki-radius-md);
+  padding: 12px 16px;
+  font-family: var(--satsuki-font-sans);
+  font-size: 13.5px;
+  color: var(--satsuki-text);
+  transition: all 0.24s ease;
+}
+
+.satsuki-input:focus {
+  background: var(--satsuki-surface-hover);
+  box-shadow: 0 0 0 3px var(--satsuki-wash-primary), 0 8px 24px -4px rgba(45, 38, 30, 0.06);
+  transform: translateY(-1px);
+}
+
+/* Select: Borderless pill dropdown */
+.satsuki-select-label {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--satsuki-text);
+  width: 100%;
+}
+
+.satsuki-select-wrapper {
+  position: relative;
+  width: 100%;
+}
+
+.satsuki-select {
+  width: 100%;
+  appearance: none;
+  border: none !important;
+  outline: none;
+  background: var(--satsuki-surface-sunken);
+  border-radius: var(--satsuki-radius-md);
+  padding: 12px 38px 12px 16px;
+  font-family: var(--satsuki-font-sans);
+  font-size: 13.5px;
+  color: var(--satsuki-text);
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.satsuki-select:focus {
+  background: var(--satsuki-surface-hover);
+  box-shadow: 0 0 0 3px var(--satsuki-wash-primary);
+}
+
+.satsuki-select-icon {
+  position: absolute;
+  right: 14px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+  font-size: 11px;
+  color: var(--satsuki-text-muted);
+}
+
+/* Segmented Tabs: Borderless pill bar */
+.satsuki-tabs {
+  display: inline-flex;
+  gap: 4px;
+  padding: 4px;
+  border: none !important;
+  background: var(--satsuki-surface-sunken);
+  border-radius: var(--satsuki-radius-pill);
+  box-shadow: var(--satsuki-shadow-subtle);
+  width: fit-content;
+}
+
+.satsuki-tab-btn {
+  border: none !important;
+  outline: none;
+  background: transparent;
+  padding: 8px 18px;
+  font-family: var(--satsuki-font-sans);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--satsuki-text-muted);
+  border-radius: var(--satsuki-radius-pill);
+  cursor: pointer;
+  transition: all 0.22s cubic-bezier(0.34, 1.56, 0.64, 1);
+  user-select: none;
+}
+
+.satsuki-tab-btn:hover {
+  color: var(--satsuki-text);
+}
+
+.satsuki-tab-btn.active,
+.satsuki-tab-btn.is-active {
+  background: #ffffff;
+  color: var(--satsuki-accent);
+  box-shadow: 0 4px 16px -2px rgba(45, 38, 30, 0.08);
+  font-weight: 700;
+  transform: translateY(-1px);
+}
+
+[data-satsuki-palette="twilight"] .satsuki-tab-btn.active,
+[data-satsuki-palette="twilight"] .satsuki-tab-btn.is-active {
+  background: rgba(255, 255, 255, 0.16);
+  color: #ffffff;
+}
+
+/* ==========================================================================
+   DISPLAY & DATA PRIMITIVES WITHOUT BORDERS
+   ========================================================================== */
+
+/* Headings & Text */
+.satsuki-heading {
+  font-family: var(--satsuki-font-serif);
+  font-weight: 400;
+  letter-spacing: -0.02em;
+  font-size: 28px;
+  line-height: 1.25;
+  margin: 0;
+  color: var(--satsuki-text);
+}
+
+.satsuki-card .satsuki-heading {
+  font-size: 22px;
+}
+
+.satsuki-heading.satsuki-variant-sans {
+  font-family: var(--satsuki-font-sans);
+  font-weight: 700;
+}
+
+.satsuki-text {
+  font-size: 13.5px;
+  line-height: 1.65;
+  color: var(--satsuki-text-muted);
+  margin: 0;
+}
+
+.satsuki-text.satsuki-variant-dim {
+  color: var(--satsuki-text-dim);
+  font-size: 12px;
+}
+
+/* Metric Widget: Borderless card with watercolor glow backdrop */
+.satsuki-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 22px;
+  border: none !important;
+  background: var(--satsuki-surface);
+  border-radius: var(--satsuki-radius-lg);
+  box-shadow: var(--satsuki-shadow-card);
+  min-width: 0;
+  transition: transform 0.2s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.2s ease;
+}
+
+.satsuki-metric:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--satsuki-shadow-elevated);
+}
+
+.satsuki-metric-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.satsuki-metric-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--satsuki-text-dim);
+}
+
+.satsuki-metric-body {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.satsuki-metric-value {
+  font-family: var(--satsuki-font-serif);
+  font-size: 34px;
+  line-height: 1;
+  font-weight: 400;
+  color: var(--satsuki-text);
+  font-feature-settings: "tnum" 1;
+}
+
+.satsuki-metric-unit {
+  font-size: 12.5px;
+  color: var(--satsuki-text-muted);
+  font-weight: 600;
+}
+
+.satsuki-metric-trend {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: var(--satsuki-radius-pill);
+  width: fit-content;
+  border: none !important;
+}
+
+.satsuki-trend-up {
+  color: var(--satsuki-success);
+  background: var(--satsuki-success-bg);
+}
+
+.satsuki-trend-down {
+  color: var(--satsuki-error);
+  background: var(--satsuki-error-bg);
+}
+
+.satsuki-metric-sparkline {
+  margin-top: 8px;
+  height: 28px;
+  width: 100%;
+}
+
+.satsuki-metric-sparkline path {
+  fill: none;
+  stroke-width: 2.4;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.satsuki-metric-sparkline.satsuki-sparkline-up path {
+  stroke: var(--satsuki-success);
+}
+
+.satsuki-metric-sparkline.satsuki-sparkline-down path {
+  stroke: var(--satsuki-error);
+}
+
+/* Badges: Soft borderless watercolor capsules */
+.satsuki-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  padding: 4px 12px;
+  border: none !important;
+  border-radius: var(--satsuki-radius-pill);
+  background: var(--satsuki-surface-sunken);
+  color: var(--satsuki-text);
+  width: fit-content;
+  user-select: none;
+}
+
+.satsuki-badge::before {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 8px currentColor;
+}
+
+.satsuki-badge.success {
+  background: var(--satsuki-success-bg);
+  color: var(--satsuki-success);
+}
+
+.satsuki-badge.primary {
+  background: var(--satsuki-accent);
+  color: var(--satsuki-accent-contrast);
+}
+
+.satsuki-badge.warning {
+  background: var(--satsuki-warning-bg);
+  color: var(--satsuki-warning);
+}
+
+.satsuki-badge.error {
+  background: var(--satsuki-error-bg);
+  color: var(--satsuki-error);
+}
+
+/* Data Table: Clean seamless rows without borders */
+.satsuki-table-wrapper {
+  width: 100%;
+  overflow-x: auto;
+  border: none !important;
+  border-radius: var(--satsuki-radius-lg);
+  background: var(--satsuki-surface);
+  box-shadow: var(--satsuki-shadow-card);
+}
+
+.satsuki-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: left;
+}
+
+.satsuki-table th {
+  padding: 14px 20px;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--satsuki-text-dim);
+  border: none !important;
+  background: var(--satsuki-surface-sunken);
+}
+
+.satsuki-table td {
+  padding: 14px 20px;
+  color: var(--satsuki-text);
+  border: none !important;
+  border-bottom: 1px solid rgba(45, 38, 30, 0.03) !important;
+  font-feature-settings: "tnum" 1;
+}
+
+.satsuki-table tr:last-child td {
+  border-bottom: none !important;
+}
+
+.satsuki-table tbody tr {
+  transition: background 0.16s ease;
+}
+
+.satsuki-table tbody tr:hover {
+  background: var(--satsuki-surface-hover);
+}
+
+/* Callout / Notice: Borderless soft wash cushion */
+.satsuki-callout {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 18px 22px;
+  border: none !important;
+  background: var(--satsuki-surface-sunken);
+  border-radius: var(--satsuki-radius-lg);
+  box-shadow: var(--satsuki-shadow-subtle);
+  min-width: 0;
+  position: relative;
+}
+
+.satsuki-callout.success {
+  background: var(--satsuki-success-bg);
+  box-shadow: 0 10px 30px -8px var(--satsuki-success-bloom);
+}
+
+.satsuki-callout-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--satsuki-text);
+}
+
+.satsuki-callout-text {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--satsuki-text-muted);
+  margin: 0;
+}
+
+/* Progress: Borderless track with soft glowing wash */
+.satsuki-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  width: 100%;
+}
+
+.satsuki-progress-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.satsuki-progress-label {
+  color: var(--satsuki-text);
+}
+
+.satsuki-progress-value {
+  color: var(--satsuki-text-muted);
+  font-family: var(--satsuki-font-mono);
+}
+
+.satsuki-progress-track {
+  width: 100%;
+  height: 8px;
+  border: none !important;
+  background: var(--satsuki-surface-sunken);
+  border-radius: var(--satsuki-radius-pill);
+  overflow: hidden;
+}
+
+.satsuki-progress-fill {
+  height: 100%;
+  border: none !important;
+  background: linear-gradient(90deg, #10b981 0%, #059669 100%);
+  border-radius: var(--satsuki-radius-pill);
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.4);
+  transition: width 0.4s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+/* Avatar: Borderless ring */
+.satsuki-avatar {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border: none !important;
+  border-radius: 50%;
+  background: var(--satsuki-surface-sunken);
+  box-shadow: 0 4px 14px rgba(45, 38, 30, 0.08);
+  flex-shrink: 0;
+  font-weight: 700;
+  font-size: 13px;
+  color: var(--satsuki-text);
+  user-select: none;
+  transition: transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.satsuki-avatar:hover {
+  transform: scale(1.08);
+}
+
+.satsuki-avatar.lg { width: 48px; height: 48px; font-size: 15px; }
+.satsuki-avatar.sm { width: 32px; height: 32px; font-size: 11px; }
+
+.satsuki-avatar-img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.satsuki-avatar-status {
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  border: 2px solid #ffffff;
+  background: var(--satsuki-text-dim);
+}
+
+.satsuki-avatar-status.is-online,
+.satsuki-avatar-status.satsuki-status-online {
+  background: var(--satsuki-success);
+  box-shadow: 0 0 6px var(--satsuki-success);
+}
+
+/* Dividers: Seamless fade-out gradient without hard borders */
+.satsuki-divider {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  margin: 12px 0;
+  width: 100%;
+  border: none !important;
+}
+
+.satsuki-divider-line,
+.satsuki-divider-plain {
+  flex: 1;
+  height: 1px;
+  border: none !important;
+  background: linear-gradient(90deg, transparent 0%, rgba(45, 38, 30, 0.07) 30%, rgba(45, 38, 30, 0.07) 70%, transparent 100%);
+}
+
+.satsuki-divider-text,
+.satsuki-divider-label {
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--satsuki-text-dim);
+  white-space: nowrap;
+}
+
+/* Code Block: Borderless dark slate */
+.satsuki-code-block {
+  width: 100%;
+  border: none !important;
+  border-radius: var(--satsuki-radius-lg);
+  background: rgba(22, 27, 34, 0.94);
+  color: #f0f6fc;
+  overflow: hidden;
+  box-shadow: var(--satsuki-shadow-card);
+}
+
+.satsuki-code-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 18px;
+  background: rgba(30, 36, 46, 0.9);
+  border: none !important;
+}
+
+.satsuki-code-lang {
+  font-family: var(--satsuki-font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #fbbf24;
+}
+
+.satsuki-code-pre {
+  margin: 0;
+  padding: 16px 18px;
+  font-family: var(--satsuki-font-mono);
+  font-size: 12px;
+  line-height: 1.65;
+  color: #e6edf3;
+  overflow-x: auto;
+}
+
+/* Accordion: Borderless folding paper */
+.satsuki-accordion {
+  width: 100%;
+  border: none !important;
+  border-radius: var(--satsuki-radius-lg);
+  background: var(--satsuki-surface);
+  overflow: hidden;
+  box-shadow: var(--satsuki-shadow-card);
+  transition: all 0.24s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.satsuki-accordion:hover {
+  background: var(--satsuki-surface-hover);
+  transform: translateY(-1px);
+}
+
+.satsuki-accordion-summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 22px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--satsuki-text);
+  cursor: pointer;
+  user-select: none;
+  list-style: none;
+}
+
+.satsuki-accordion-summary::-webkit-details-marker {
+  display: none;
+}
+
+.satsuki-accordion-chevron {
+  font-size: 14px;
+  color: var(--satsuki-text-muted);
+  transition: transform 0.24s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.satsuki-accordion[open] .satsuki-accordion-chevron {
+  transform: rotate(90deg);
+}
+
+.satsuki-accordion-content {
+  padding: 0 22px 18px 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Timeline: Borderless organic vertical flow */
+.satsuki-timeline {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  position: relative;
+  width: 100%;
+}
+
+.satsuki-timeline-item {
+  display: flex;
+  gap: 16px;
+  position: relative;
+}
+
+.satsuki-timeline-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--satsuki-success);
+  box-shadow: 0 0 10px var(--satsuki-success);
+  flex-shrink: 0;
+  margin-top: 5px;
+}
+
+.satsuki-timeline-line {
+  position: absolute;
+  top: 20px;
+  bottom: -15px;
+  left: 5px;
+  width: 2px;
+  background: rgba(45, 38, 30, 0.06);
+}
+
+.satsuki-timeline-item:last-child .satsuki-timeline-line {
+  display: none;
+}
+
+.satsuki-timeline-content {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.satsuki-timeline-header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.satsuki-timeline-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--satsuki-text);
+}
+
+.satsuki-timeline-time {
+  font-family: var(--satsuki-font-mono);
+  font-size: 11px;
+  color: var(--satsuki-text-dim);
+}
+
+.satsuki-timeline-desc {
+  font-size: 12.5px;
+  color: var(--satsuki-text-muted);
+  margin: 0;
+  line-height: 1.5;
+}
+
+/* Chart Card */
+.satsuki-chart-card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+  border: none !important;
+  background: var(--satsuki-surface);
+  border-radius: var(--satsuki-radius-lg);
+  padding: 20px;
+  box-shadow: var(--satsuki-shadow-card);
+}
+
+.satsuki-chart-title,
+.satsuki-chart-label {
+  font-size: 12px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--satsuki-text-dim);
+}
+
+.satsuki-chart-svg {
+  width: 100%;
+  height: 100px;
+  overflow: visible;
+}
+
+.satsuki-chart-bar-rect {
+  fill: var(--satsuki-accent);
+  opacity: 0.85;
+  rx: 6px;
+  transition: opacity 0.15s ease, transform 0.2s ease;
+}
+
+.satsuki-chart-bar-rect:hover {
+  opacity: 1;
+  transform: scaleY(1.02);
+}
+
+.satsuki-chart-line-path {
+  stroke: var(--satsuki-sky);
+  stroke-width: 2.6;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.satsuki-visually-hidden {
+  position: absolute !important;
+  width: 1px !important;
+  height: 1px !important;
+  padding: 0 !important;
+  margin: -1px !important;
+  overflow: hidden !important;
+  clip: rect(0, 0, 0, 0) !important;
+  white-space: nowrap !important;
+  border: 0 !important;
+}
+
+.satsuki-button,
+.satsuki-tab-btn,
+.satsuki-accordion-summary,
+.satsuki-input-label-text,
+.satsuki-select-label-text,
+.satsuki-toggle-text,
+.satsuki-slider-text {
+  overflow-wrap: anywhere;
+}
+
+.satsuki-tab-btn:focus-visible,
+.satsuki-select:focus-visible,
+.satsuki-slider:focus-visible,
+.satsuki-accordion-summary:focus-visible {
+  outline: 2px solid var(--satsuki-accent);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .satsuki-node,
+  .satsuki-node::before,
+  .satsuki-node::after,
+  .satsuki-node * {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+    transition-duration: 0.01ms !important;
+  }
+}
