@@ -138,6 +138,7 @@ self.onmessage = async (event) => {
           specCropCount: out.specCropCount,
           specCropTotalMs: out.specCropTotalMs,
           specTokensPerStep: out.specTokensPerStep,
+          activeVocabSize: out.activeVocabSize,
           processorTotalMs: out.argmaxTotalMs,
           stoppingCriteriaTotalMs: out.trackerTotalMs,
           generatedTokenIds: out.generatedTokenIds,

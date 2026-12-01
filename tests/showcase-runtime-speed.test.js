@@ -10,6 +10,7 @@ import {
   isExactTokenPrefix,
 } from '../showcase/fast-decoder.js';
 import {
+  buildActiveExtraVocabIds,
   buildKvCropOnnxBytes,
   cropCpuKvMap,
   createHybridSpeculativeDrafter,
@@ -788,4 +789,166 @@ test('createFastWebGpuDecoder speculative path preserves exact parity, crops KV 
   decSpec.dispose();
   decStageB.dispose();
   decAbort.dispose();
+});
+
+test('buildActiveExtraVocabIds captures prompt surface variants and excludes EOS IDs', async () => {
+  const modelDir = resolve('artifacts/satsuki-qwen3-0.6b-webgpu');
+  if (existsSync(resolve(modelDir, 'tokenizer.json'))) {
+    env.allowRemoteModels = false;
+    env.allowLocalModels = true;
+    env.localModelPath = resolve('artifacts');
+    const tok = await AutoTokenizer.from_pretrained('satsuki-qwen3-0.6b-webgpu', { local_files_only: true });
+    const messages = [
+      { role: 'system', content: 'sys' },
+      { role: 'user', content: 'Context: {"scene":"control-plane"}\nRequest: Deploy Now with filter k and SLA 99.95%' },
+    ];
+    const extra = buildActiveExtraVocabIds({
+      tokenizer: tok,
+      messages,
+      rawPromptIds: [151645, 20001],
+      baseVocabSize: 16384,
+      baseExtraIds: [151643, 17000],
+      eosIds: [151645, 151643],
+    });
+    assert.ok(extra.includes(17000));
+    assert.ok(extra.includes(20001));
+    assert.ok(!extra.includes(151645));
+    assert.ok(!extra.includes(151643));
+    const expectedIds = [
+      ...Array.from(tok.encode('=k', { add_special_tokens: false }), Number),
+      ...Array.from(tok.encode('-plane', { add_special_tokens: false }), Number),
+      ...Array.from(tok.encode('deploy', { add_special_tokens: false }), Number),
+      ...Array.from(tok.encode('95%"\n', { add_special_tokens: false }), Number),
+    ].filter((id) => id >= 16384);
+    for (const id of expectedIds) {
+      assert.ok(extra.includes(id), `Expected extra vocab to include ${id} (${tok.decode([id])})`);
+    }
+  } else {
+    const mockTok = {
+      encode(str) {
+        return str.includes('=foo') ? [50, 22000] : [50];
+      },
+    };
+    const extra = buildActiveExtraVocabIds({
+      tokenizer: mockTok,
+      messages: [{ role: 'system', content: 's' }, { role: 'user', content: 'foo' }],
+      rawPromptIds: [21000, 151645],
+      baseVocabSize: 16384,
+      baseExtraIds: [18000],
+      eosIds: [151645],
+    });
+    assert.deepEqual(extra, [18000, 21000, 22000]);
+  }
+});
+
+test('createFastWebGpuDecoder remaps extra_vocab_ids identically in regular and speculative modes', async () => {
+  const BASE_VOCAB = 64;
+  const EOS_BASE = 2;
+  const BIG_CREATE = 25000;
+  const BIG_HEADING = 25010;
+  const BIG_BUTTON = 25020;
+  const BIG_END = 25030;
+  const mockTok = {
+    apply_chat_template(messages, opts) {
+      const text = `<|im_start|>system\n${messages[0].content}<|im_end|>\n<|im_start|>user\n${messages[1].content}<|im_end|>\n<|im_start|>assistant\n`;
+      if (opts?.tokenize === false) return text;
+      return { input_ids: new Tensor('int64', BigInt64Array.from([3, 4, 5, 6], BigInt), [1, 4]) };
+    },
+    encode() { return [BIG_CREATE, BIG_HEADING, BIG_BUTTON, BIG_END]; },
+    decode(ids) {
+      const map = {
+        8: 'satsuki-compact-plan/1',
+        9: '9',
+        [BIG_CREATE]: ' create column\n',
+        [BIG_HEADING]: 'heading text="X"\n',
+        [BIG_BUTTON]: 'button label="Go" action=go\n',
+        [BIG_END]: 'end',
+      };
+      return ids.map((id) => map[id] ?? '').join('');
+    },
+  };
+
+  const seqOrder = [BIG_CREATE, 9, BIG_HEADING, BIG_BUTTON, BIG_END];
+  const predictNext = (tokId) => {
+    if (tokId === 8) return BIG_CREATE;
+    const idx = seqOrder.indexOf(tokId);
+    return (idx >= 0 && idx + 1 < seqOrder.length) ? seqOrder[idx + 1] : 1;
+  };
+
+  const liveGpuTensors = new Set();
+  let nextGpuId = 1;
+  const makeGpu = (seqLen) => {
+    const t = {
+      id: nextGpuId++,
+      dims: [1, 2, seqLen, 4],
+      location: 'gpu-buffer',
+      dispose() { liveGpuTensors.delete(t); },
+    };
+    liveGpuTensors.add(t);
+    return t;
+  };
+
+  const session = {
+    inputNames: ['input_ids', 'extra_vocab_ids', 'attention_mask', 'past_key_values.0.key', 'past_key_values.0.value'],
+    outputNames: ['logits', 'present.0.key', 'present.0.value'],
+    inputMetadata: [{ name: 'past_key_values.0.key', shape: ['batch_size', 2, 'past_seq', 4] }],
+    async run(feeds) {
+      const stepIds = Array.from(feeds.input_ids.data, Number);
+      const extraIds = Array.from(feeds.extra_vocab_ids.data, Number);
+      const totalLen = feeds['past_key_values.0.key'].dims[2] + stepIds.length;
+      const rows = stepIds.length > 8 ? 1 : stepIds.length;
+      const vocab = BASE_VOCAB + extraIds.length;
+      const logits = new Uint16Array(rows * vocab);
+      for (let r = 0; r < rows; r += 1) {
+        const srcTok = stepIds[rows === 1 ? stepIds.length - 1 : r];
+        const nextTok = predictNext(srcTok);
+        const localIdx = nextTok < BASE_VOCAB ? nextTok : (BASE_VOCAB + extraIds.indexOf(nextTok));
+        assert.ok(localIdx >= 0 && localIdx < vocab, `Token ${nextTok} missing from active vocab`);
+        logits[r * vocab + EOS_BASE] = 0x7c00;
+        logits[r * vocab + localIdx] = 0x4000;
+      }
+      return {
+        logits: { location: 'cpu', dims: [1, rows, vocab], data: logits },
+        'present.0.key': makeGpu(totalLen),
+        'present.0.value': makeGpu(totalLen),
+      };
+    },
+  };
+
+  const cropKvFn = async (_kvMap, keepLen) => ({
+    'past_key_values.0.key': makeGpu(keepLen),
+    'past_key_values.0.value': makeGpu(keepLen),
+  });
+
+  const decoder = createFastWebGpuDecoder({
+    model: { sessions: { model: session }, config: { num_key_value_heads: 2, head_dim: 4 } },
+    tokenizer: mockTok,
+    TensorCtor: Tensor,
+    eosIds: [EOS_BASE],
+    forcedPrefixIds: [8],
+    baseVocabSize: BASE_VOCAB,
+    speculative: true,
+    specDrafter: {
+      draft(_p, gen) {
+        if (gen.at(-1) === BIG_CREATE) return [9, 15]; // 9 hits, 15 misses -> crop
+        if (gen.at(-1) === BIG_HEADING) return [BIG_BUTTON, BIG_END]; // both hit -> no crop
+        return [];
+      },
+    },
+    cropKvFn,
+  });
+
+  await decoder.warmup();
+  assert.equal(decoder.getCacheStats().hasExtraVocabIds, true);
+  assert.equal(decoder.getCacheStats().baseVocabSize, BASE_VOCAB);
+
+  const msgs = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'create' }];
+  const regRes = await decoder.generate({ messages: msgs, useKvCache: false, speculative: false });
+  const specRes = await decoder.generate({ messages: msgs, useKvCache: false, speculative: true });
+  assert.equal(specRes.text, regRes.text);
+  assert.deepEqual(specRes.generatedTokenIds, regRes.generatedTokenIds);
+  assert.equal(specRes.specCropCount, 1);
+  assert.ok(specRes.activeVocabSize > BASE_VOCAB);
+  assert.equal(liveGpuTensors.size, 0);
+  decoder.dispose();
 });

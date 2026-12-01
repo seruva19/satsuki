@@ -202,11 +202,20 @@ export async function auditOnnxGraph(modelPath) {
   const logitsOutput = outputs.find((o) => o.name === 'logits');
   const logitsNode = producerByOutput.get('logits') ?? null;
   const logitsInputNode = logitsNode ? producerByOutput.get(logitsNode.inputs[0]) ?? null : null;
-  const logitsMode = logitsInputNode?.op === 'Slice'
-    ? 'adaptive-slice'
-    : ['Gather', 'GatherElements'].includes(logitsInputNode?.op)
-      ? 'last-gather'
-      : 'full';
+  const baseMatMulInputNode = logitsNode?.op === 'Concat' && logitsInputNode?.op === 'MatMulNBits'
+    ? producerByOutput.get(logitsInputNode.inputs[0]) ?? null
+    : null;
+  const logitsMode = logitsNode?.op === 'Concat' && logitsInputNode?.op === 'MatMulNBits'
+    ? (baseMatMulInputNode?.op === 'Slice' ? 'hybrid-sliced-lm-head' : 'hybrid-lm-head')
+    : logitsInputNode?.op === 'Slice'
+      ? 'adaptive-slice'
+      : ['Gather', 'GatherElements'].includes(logitsInputNode?.op)
+        ? 'last-gather'
+        : 'full';
+  const baseLmHeadVocab = logitsNode?.op === 'Concat' && logitsInputNode?.op === 'MatMulNBits'
+    ? Number(logitsInputNode.attrs?.N ?? 0) || null
+    : null;
+  const hasExtraVocabIds = inputs.some((i) => i.name === 'extra_vocab_ids');
   const logitsRunsOnFullSeqLen = Boolean(
     logitsOutput &&
     logitsOutput.shape?.[1] === 'sequence_length' &&
@@ -251,9 +260,11 @@ export async function auditOnnxGraph(modelPath) {
     pkvInputCount: pkvInputs.length,
     pkvSampleShape: pkvInputs[0] ?? null,
     hasNumLogitsToKeep: inputs.some((i) => i.name === 'num_logits_to_keep'),
+    hasExtraVocabIds,
     outputs: nonPkvOutputs,
     pkvOutputCount: pkvOutputs.length,
     logitsMode,
+    baseLmHeadVocab,
     logitsRunsOnFullSeqLen,
     opCounts,
     quantizedOps,

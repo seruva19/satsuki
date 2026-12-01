@@ -1,4 +1,8 @@
-import { DSL_NGRAM_ENTRIES } from './dsl-ngram-table.js';
+import {
+  DSL_EXTRA_VOCAB_BASE_LIMIT,
+  DSL_EXTRA_VOCAB_IDS,
+  DSL_NGRAM_ENTRIES,
+} from './dsl-ngram-table.js';
 
 function encodeVarint(val) {
   let v = BigInt(val);
@@ -192,4 +196,67 @@ export function createHybridSpeculativeDrafter({
   }
 
   return { draft };
+}
+
+/**
+ * Builds the compact per-request sorted list of token IDs >= baseVocabSize for hybrid lm_head.
+ */
+export function buildActiveExtraVocabIds({
+  tokenizer,
+  messages,
+  rawPromptIds = [],
+  baseVocabSize = DSL_EXTRA_VOCAB_BASE_LIMIT,
+  baseExtraIds = DSL_EXTRA_VOCAB_IDS,
+  eosIds = [151645, 151643],
+} = {}) {
+  const eosSet = new Set(Array.isArray(eosIds) ? eosIds.map(Number) : [Number(eosIds)]);
+  const outSet = new Set();
+  const addId = (rawId) => {
+    const id = Number(rawId);
+    if (Number.isInteger(id) && id >= baseVocabSize && !eosSet.has(id)) {
+      outSet.add(id);
+    }
+  };
+
+  for (const id of baseExtraIds) addId(id);
+  for (const id of rawPromptIds) addId(id);
+
+  const userContent = typeof messages?.[1]?.content === 'string'
+    ? messages[1].content
+    : Array.isArray(messages)
+      ? messages.map((m) => (typeof m?.content === 'string' ? m.content : '')).join('\n')
+      : '';
+
+  if (userContent && typeof tokenizer?.encode === 'function') {
+    const words = new Set();
+    const addWord = (w) => {
+      if (!w || w.length > 32) return;
+      words.add(w);
+      const low = w.toLowerCase();
+      words.add(low);
+      words.add(low[0].toUpperCase() + low.slice(1));
+    };
+    for (const match of userContent.matchAll(/[A-Za-z0-9_\u0080-\uFFFF]+/g)) {
+      const w = match[0];
+      addWord(w);
+      for (const part of w.split(/(?=[A-Z])/)) {
+        if (part.length >= 2) addWord(part);
+      }
+    }
+    for (const match of userContent.matchAll(/[^\s"'`,{}\[\]()=:;<>!?]{1,32}/g)) {
+      words.add(match[0]);
+    }
+
+    if (words.size > 0) {
+      const chunks = [];
+      for (const w of words) {
+        chunks.push(w, `a ${w}`, `=${w}`, `-${w}`, `"${w}`, `${w}"`, `${w}"\n`, `.${w}`);
+      }
+      const encoded = tokenizer.encode(chunks.join('\n'), { add_special_tokens: false });
+      for (const id of encoded) addId(id);
+    }
+  }
+
+  if (outSet.size === 0) return [0];
+  return Array.from(outSet).sort((a, b) => a - b);
 }

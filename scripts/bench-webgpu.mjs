@@ -110,9 +110,9 @@ function createCdpClient(wsUrl) {
 
 async function run() {
   const opts = parseArgs(process.argv.slice(2));
-  const profileDir = resolve(REPO_ROOT, '.private/tmp/speed-baseline/chrome-profile');
+  const profileDir = resolve(REPO_ROOT, `.private/tmp/speed-baseline/chrome-profile-${process.pid}`);
   await mkdir(dirname(opts.outPath), { recursive: true });
-  await rm(profileDir, { recursive: true, force: true });
+  await rm(profileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 150 }).catch(() => {});
   await mkdir(profileDir, { recursive: true });
 
   let chromeExe = null;
@@ -212,7 +212,8 @@ async function run() {
     cdp?.close();
     killTree(chromeProc?.pid);
     killTree(viteProc?.pid);
-    await rm(profileDir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 300));
+    await rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
   }
 }
 

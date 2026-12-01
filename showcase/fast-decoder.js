@@ -3,7 +3,9 @@ import {
   SATSUKI_PREFIX_TEXT,
   finalizeDslText,
 } from './runtime-helpers.js';
+import { DSL_EXTRA_VOCAB_BASE_LIMIT } from './dsl-ngram-table.js';
 import {
+  buildActiveExtraVocabIds,
   buildKvCropOnnxBytes,
   cropCpuKvMap,
   createHybridSpeculativeDrafter,
@@ -169,6 +171,7 @@ export function createFastWebGpuDecoder({
   specMinConfidence = 0.55,
   specDrafter = null,
   cropKvFn = null,
+  baseVocabSize: initialBaseVocabSize = null,
 } = {}) {
   const session = model.sessions?.model;
   if (!session) {
@@ -178,6 +181,7 @@ export function createFastWebGpuDecoder({
   const inputNameSet = new Set(session.inputNames ?? []);
   const outputNameSet = new Set(session.outputNames ?? []);
   const hasGpuArgMax = outputNameSet.has('next_token_id');
+  const hasExtraVocabIds = inputNameSet.has('extra_vocab_ids');
   const hasNumLogitsToKeep = inputNameSet.has('num_logits_to_keep');
   const hasPositionIds = inputNameSet.has('position_ids');
   const hasUseCacheBranch = inputNameSet.has('use_cache_branch');
@@ -214,10 +218,12 @@ export function createFastWebGpuDecoder({
   const falseBoolTensor = hasUseCacheBranch ? new OrtTensor('bool', new Uint8Array([0]), [1]) : null;
   const trueBoolTensor = hasUseCacheBranch ? new OrtTensor('bool', new Uint8Array([1]), [1]) : null;
   const keepOneTensor = hasNumLogitsToKeep ? new OrtTensor('int64', new BigInt64Array([1n]), []) : null;
+  const dummyExtraVocabTensor = hasExtraVocabIds ? new OrtTensor('int64', new BigInt64Array([0n]), [1, 1]) : null;
 
   let systemCache = null;
   let sceneCache = null;
   let supportsSpecLogits = null;
+  let baseVocabSize = initialBaseVocabSize;
   let cropSession = null;
   let cropSessionPromise = null;
 
@@ -307,7 +313,7 @@ export function createFastWebGpuDecoder({
     }
   }
 
-  function buildFeeds(tokenIdsArr, totalSeqLen, pastKv, pastSeqLen) {
+  function buildFeeds(tokenIdsArr, totalSeqLen, pastKv, pastSeqLen, extraVocabTensor = dummyExtraVocabTensor) {
     const seqLen = tokenIdsArr.length;
     const idsBuf = new BigInt64Array(seqLen);
     for (let i = 0; i < seqLen; i += 1) idsBuf[i] = BigInt(tokenIdsArr[i]);
@@ -317,6 +323,7 @@ export function createFastWebGpuDecoder({
       input_ids: new OrtTensor('int64', idsBuf, [1, seqLen]),
       attention_mask: new OrtTensor('int64', maskBuf, [1, totalSeqLen]),
     };
+    if (hasExtraVocabIds) feeds.extra_vocab_ids = extraVocabTensor;
     if (hasPositionIds) {
       const posBuf = new BigInt64Array(seqLen);
       for (let i = 0; i < seqLen; i += 1) posBuf[i] = BigInt(pastSeqLen + i);
@@ -333,7 +340,7 @@ export function createFastWebGpuDecoder({
     return feeds;
   }
 
-  async function selectTokenFromOutputs(outputs) {
+  async function selectTokenFromOutputs(outputs, extraVocabIds = null, localEosSet = eosSet) {
     if (hasGpuArgMax) {
       const tokTensor = outputs.next_token_id;
       const data = tokTensor.location === 'gpu-buffer' ? await tokTensor.getData() : tokTensor.data;
@@ -343,8 +350,17 @@ export function createFastWebGpuDecoder({
     const data = logits.location === 'gpu-buffer' ? await logits.getData() : logits.data;
     const vocab = logits.dims.at(-1);
     const seqOut = logits.dims.length >= 2 ? logits.dims.at(-2) : 1;
-    const view = seqOut > 1 ? data.subarray((seqOut - 1) * vocab, seqOut * vocab) : data;
-    return argmaxFp16ExcludingEos(view, eosSet);
+    const activeBase = hasExtraVocabIds
+      ? (baseVocabSize ?? (extraVocabIds ? vocab - extraVocabIds.length : vocab))
+      : vocab;
+    if (hasExtraVocabIds && baseVocabSize === null && extraVocabIds) {
+      baseVocabSize = activeBase;
+    }
+    const localIdx = argmaxFp16ExcludingEos(data, localEosSet, (seqOut - 1) * vocab, vocab);
+    if (hasExtraVocabIds && localIdx >= activeBase) {
+      return extraVocabIds ? extraVocabIds[localIdx - activeBase] : 0;
+    }
+    return localIdx;
   }
 
   async function warmup() {
@@ -352,19 +368,20 @@ export function createFastWebGpuDecoder({
     const warmTokens = forcedPrefixIds?.length >= 2 && forcedPrefixIds.length <= 8
       ? forcedPrefixIds
       : [151644, 8948];
+    const warmExtraIds = hasExtraVocabIds ? [0] : null;
     let curKv = null;
     try {
-      const feeds0 = buildFeeds(warmTokens, warmTokens.length, null, 0);
+      const feeds0 = buildFeeds(warmTokens, warmTokens.length, null, 0, dummyExtraVocabTensor);
       const out0 = await session.run(feeds0);
       const logitsSeqOut = out0.logits?.dims?.length >= 2 ? out0.logits.dims.at(-2) : 1;
       supportsSpecLogits = Boolean(!hasGpuArgMax && logitsSeqOut === warmTokens.length);
-      const nextTok = await selectTokenFromOutputs(out0);
+      const nextTok = await selectTokenFromOutputs(out0, warmExtraIds, eosSet);
       curKv = extractPresentAsPast(out0);
       disposeNonKvOutputs(out0);
 
-      const feeds1 = buildFeeds([nextTok], warmTokens.length + 1, curKv, warmTokens.length);
+      const feeds1 = buildFeeds([nextTok], warmTokens.length + 1, curKv, warmTokens.length, dummyExtraVocabTensor);
       const out1 = await session.run(feeds1);
-      const nextTok2 = await selectTokenFromOutputs(out1);
+      const nextTok2 = await selectTokenFromOutputs(out1, warmExtraIds, eosSet);
       disposeTransientKv(curKv, getProtectedSet());
       curKv = extractPresentAsPast(out1);
       disposeNonKvOutputs(out1);
@@ -373,9 +390,9 @@ export function createFastWebGpuDecoder({
         await getCropSession();
         const verifyCount = Math.min(maxDraftTokens + 1, 6);
         const verifyToks = new Array(verifyCount).fill(nextTok2);
-        const verifyFeeds = buildFeeds(verifyToks, warmTokens.length + 1 + verifyCount, curKv, warmTokens.length + 1);
+        const verifyFeeds = buildFeeds(verifyToks, warmTokens.length + 1 + verifyCount, curKv, warmTokens.length + 1, dummyExtraVocabTensor);
         const outVerify = await session.run(verifyFeeds);
-        await selectTokenFromOutputs(outVerify);
+        await selectTokenFromOutputs(outVerify, warmExtraIds, eosSet);
         disposeTransientKv(curKv, getProtectedSet());
         const verifyKv = extractPresentAsPast(outVerify);
         curKv = verifyKv;
@@ -421,6 +438,32 @@ export function createFastWebGpuDecoder({
     const effectiveMaxNewTokens = useForcedPrefix
       ? Math.max(1, maxNewTokens - forcedPrefixIds.length)
       : maxNewTokens;
+
+    let extraVocabIds = null;
+    let extraVocabTensor = dummyExtraVocabTensor;
+    let activeEosSet = eosSet;
+    if (hasExtraVocabIds) {
+      const resolvedBase = baseVocabSize ?? DSL_EXTRA_VOCAB_BASE_LIMIT;
+      extraVocabIds = buildActiveExtraVocabIds({
+        tokenizer,
+        messages,
+        rawPromptIds,
+        baseVocabSize: resolvedBase,
+        eosIds,
+      });
+      extraVocabTensor = new OrtTensor(
+        'int64',
+        BigInt64Array.from(extraVocabIds, BigInt),
+        [1, extraVocabIds.length],
+      );
+      activeEosSet = new Set();
+      for (const e of eosSet) {
+        if (e < resolvedBase) activeEosSet.add(e);
+      }
+      for (let j = 0; j < extraVocabIds.length; j += 1) {
+        if (eosSet.has(extraVocabIds[j])) activeEosSet.add(resolvedBase + j);
+      }
+    }
 
     let matchedSlot = 'none';
     let matchedLen = 0;
@@ -550,7 +593,7 @@ export function createFastWebGpuDecoder({
 
       // Suffix prefill step
       const tfPrefill0 = performance.now();
-      const prefillFeeds = buildFeeds(prefillDelta, promptIds.length, matchedKv, matchedLen);
+      const prefillFeeds = buildFeeds(prefillDelta, promptIds.length, matchedKv, matchedLen, extraVocabTensor);
       const prefillOut = await session.run(prefillFeeds);
       forwardTotalMs += performance.now() - tfPrefill0;
 
@@ -561,7 +604,7 @@ export function createFastWebGpuDecoder({
       }
 
       const ta0 = performance.now();
-      let nextToken = await selectTokenFromOutputs(prefillOut);
+      let nextToken = await selectTokenFromOutputs(prefillOut, extraVocabIds, activeEosSet);
       argmaxTotalMs += performance.now() - ta0;
 
       curKv = extractPresentAsPast(prefillOut);
@@ -606,6 +649,7 @@ export function createFastWebGpuDecoder({
           input_ids: new OrtTensor('int64', stepIdsBuf.subarray(0, stepLen), [1, stepLen]),
           attention_mask: new OrtTensor('int64', fullMaskBuf.subarray(0, totalLen + stepLen), [1, totalLen + stepLen]),
         };
+        if (hasExtraVocabIds) stepFeeds.extra_vocab_ids = extraVocabTensor;
         if (hasPositionIds) {
           for (let i = 0; i < stepLen; i += 1) posBuf[i] = BigInt(totalLen + i);
           stepFeeds.position_ids = new OrtTensor('int64', posBuf.subarray(0, stepLen), [1, stepLen]);
@@ -664,9 +708,13 @@ export function createFastWebGpuDecoder({
             supportsSpecLogits = true;
           }
           const verifyCount = Math.min(seqOut, stepLen);
+          const activeBase = hasExtraVocabIds ? (baseVocabSize ?? (vocab - (extraVocabIds?.length ?? 0))) : vocab;
           for (let i = 0; i < verifyCount; i += 1) {
             const ts0 = performance.now();
-            const verifiedTok = argmaxFp16ExcludingEos(logitsData, eosSet, i * vocab, vocab);
+            const localIdx = argmaxFp16ExcludingEos(logitsData, activeEosSet, i * vocab, vocab);
+            const verifiedTok = (hasExtraVocabIds && localIdx >= activeBase)
+              ? extraVocabIds[localIdx - activeBase]
+              : localIdx;
             argmaxTotalMs += performance.now() - ts0;
 
             tokenTimes.push(performance.now());
@@ -775,6 +823,9 @@ export function createFastWebGpuDecoder({
         specCropCount,
         specCropTotalMs: +specCropTotalMs.toFixed(2),
         specTokensPerStep,
+        activeVocabSize: hasExtraVocabIds && baseVocabSize !== null
+          ? baseVocabSize + (extraVocabIds?.length ?? 0)
+          : null,
         generatedTokenIds: fullTokenIds,
       };
     } finally {
@@ -805,6 +856,8 @@ export function createFastWebGpuDecoder({
       systemSeqLen: systemCache?.seqLen ?? 0,
       sceneSeqLen: sceneCache?.seqLen ?? 0,
       hasGpuArgMax,
+      hasExtraVocabIds,
+      baseVocabSize,
       supportsSpecLogits,
     }),
   };
