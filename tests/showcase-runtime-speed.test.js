@@ -9,6 +9,11 @@ import {
   extractContextPrefixIds,
   isExactTokenPrefix,
 } from '../showcase/fast-decoder.js';
+import {
+  buildKvCropOnnxBytes,
+  cropCpuKvMap,
+  createHybridSpeculativeDrafter,
+} from '../showcase/speculative-helpers.js';
 import { buildSatsukiMessages } from '../training/data/satsuki-vocab.mjs';
 import {
   BlockEosLogitsProcessor,
@@ -443,6 +448,7 @@ test('createFastWebGpuDecoder manages KV-prefix slots, GPU buffer disposal, logi
       TensorCtor: Tensor,
       eosIds: [EOS_A, EOS_B],
       forcedPrefixIds: [82],
+      speculative: false,
     });
 
     const msgA1 = [
@@ -517,6 +523,7 @@ test('createFastWebGpuDecoder manages KV-prefix slots, GPU buffer disposal, logi
       TensorCtor: Tensor,
       eosIds: [EOS_A, EOS_B],
       forcedPrefixIds: [82],
+      speculative: false,
     });
     assert.equal(decoder.getCacheStats().hasGpuArgMax, true);
     const r = await decoder.generate({
@@ -530,4 +537,255 @@ test('createFastWebGpuDecoder manages KV-prefix slots, GPU buffer disposal, logi
     decoder.dispose();
     assert.equal(liveGpuTensors.size, 0);
   }
+});
+
+
+test('buildKvCropOnnxBytes and cropCpuKvMap produce valid Slice graph and preserve leading KV tokens', () => {
+  const bytes = buildKvCropOnnxBytes({ numLayers: 2, kvHeads: 4, headDim: 3 });
+  assert.ok(bytes instanceof Uint8Array);
+  assert.ok(bytes.length > 200);
+  const text = Buffer.from(bytes).toString('latin1');
+  for (const marker of ['kv_crop', 'ends', 'starts', 'axes', 'Slice', 'past_key_values.0.key', 'present.1.value']) {
+    assert.ok(text.includes(marker), `Expected ONNX bytes to include ${marker}`);
+  }
+
+  const kvIn = {
+    'past_key_values.0.key': new Tensor('float16', new Uint16Array([
+      1, 2, 3, 4, 5, 6, 7, 8, 9, // head 0: 3 seq x 3 dim
+      11, 12, 13, 14, 15, 16, 17, 18, 19, // head 1: 3 seq x 3 dim
+    ]), [1, 2, 3, 3]),
+  };
+  const cropped = cropCpuKvMap(kvIn, 2, Tensor);
+  assert.deepEqual(Array.from(cropped['past_key_values.0.key'].dims), [1, 2, 2, 3]);
+  assert.deepEqual(
+    Array.from(cropped['past_key_values.0.key'].data),
+    [1, 2, 3, 4, 5, 6, 11, 12, 13, 14, 15, 16],
+  );
+});
+
+test('createHybridSpeculativeDrafter prioritizes self over prompt, rolls static n-grams, and filters EOS', () => {
+  const drafter = createHybridSpeculativeDrafter({
+    entries: [
+      ['10,11', 20, 0.9],
+      ['20', 21, 0.8],
+      ['21', 151645, 0.99], // EOS must be skipped
+      ['30', 31, 0.4],     // below minConfidence
+    ],
+    eosIds: [151645, 151643],
+    maxDraftTokens: 4,
+    minConfidence: 0.55,
+  });
+
+  // Self match (10, 11 -> 88, 89) must override prompt match (10, 11 -> 77, 78)
+  assert.deepEqual(
+    drafter.draft([10, 11, 77, 78], [5, 10, 11, 88, 89, 10, 11], 4),
+    [88, 89, 10, 11],
+  );
+  // Prompt match when self has no repeat
+  assert.deepEqual(
+    drafter.draft([1, 40, 41, 42, 151645, 99], [40, 41], 4),
+    [42], // stopped cleanly before EOS 151645
+  );
+  // Static rollout stops before EOS 151645
+  assert.deepEqual(drafter.draft([], [10, 11], 4), [20, 21]);
+  // Confidence below threshold yields empty draft
+  assert.deepEqual(drafter.draft([], [30], 4), []);
+});
+
+test('createFastWebGpuDecoder speculative path preserves exact parity, crops KV accurately, and avoids GPU leaks', async () => {
+  const EOS_A = 151645;
+  const baseTok = createMockTokenizer([
+    [82, 'satsuki-compact-plan/1'],
+    [10, ' create column\n'],
+    [11, 'heading'],
+    [12, ' text="A"'],
+    [13, '\nbutton'],
+    [14, ' label="Go"'],
+    [15, ' action=go'],
+    [16, '\nend'],
+    [17, 'extra'],
+  ]);
+  const mockTok = {
+    ...baseTok,
+    apply_chat_template(messages, opts) {
+      const text = `<|im_start|>system\n${messages[0].content}<|im_end|>\n<|im_start|>user\n${messages[1].content}<|im_end|>\n<|im_start|>assistant\n`;
+      if (opts?.tokenize === false) return text;
+      const ids = Array.from({ length: 12 }, (_, i) => 100 + i);
+      return {
+        input_ids: new Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]),
+      };
+    },
+  };
+  const targetSeq = [10, 11, 12, 13, 14, 15, 16]; // 7 tokens emitted cleanly, stopping at 16 ('\nend')
+
+  function makeSpecSession({ forceSeqOutOne = false } = {}) {
+    const liveGpuTensors = new Set();
+    const calls = [];
+    const cropCalls = [];
+    let nextId = 1;
+    const makeGpuTensor = (tag, seqLen) => {
+      const obj = {
+        id: nextId++,
+        tag,
+        dims: [1, 2, seqLen, 4],
+        location: 'gpu-buffer',
+        dispose() { liveGpuTensors.delete(obj); },
+      };
+      liveGpuTensors.add(obj);
+      return obj;
+    };
+
+    const predictNext = (tokId) => {
+      if (tokId === 82) return 10;
+      const idx = targetSeq.indexOf(tokId);
+      if (idx >= 0 && idx + 1 < targetSeq.length) return targetSeq[idx + 1];
+      return 17;
+    };
+
+    const session = {
+      inputNames: ['input_ids', 'attention_mask', 'past_key_values.0.key', 'past_key_values.0.value'],
+      outputNames: ['logits', 'present.0.key', 'present.0.value'],
+      inputMetadata: [{ name: 'past_key_values.0.key', shape: ['batch_size', 2, 'past_seq', 4] }],
+      async run(feeds) {
+        const stepIds = Array.from(feeds.input_ids.data, Number);
+        const pastLen = feeds['past_key_values.0.key'].dims[2];
+        const totalLen = pastLen + stepIds.length;
+        calls.push({ stepIds, pastLen, totalLen });
+
+        const rows = (forceSeqOutOne || stepIds.length > 8) ? 1 : stepIds.length;
+        const logits = new Uint16Array(rows * 151936);
+        for (let r = 0; r < rows; r += 1) {
+          const srcIdx = rows === 1 ? stepIds.length - 1 : r;
+          const nextTok = predictNext(stepIds[srcIdx]);
+          logits[r * 151936 + EOS_A] = 0x7c00;
+          logits[r * 151936 + nextTok] = 0x4000;
+        }
+        return {
+          logits: { location: 'cpu', dims: [1, rows, 151936], data: logits },
+          'present.0.key': makeGpuTensor('k', totalLen),
+          'present.0.value': makeGpuTensor('v', totalLen),
+        };
+      },
+    };
+
+    const cropKvFn = async (kvMap, keepLen) => {
+      cropCalls.push({ fromLen: kvMap['past_key_values.0.key'].dims[2], keepLen });
+      return {
+        'past_key_values.0.key': makeGpuTensor('crop_k', keepLen),
+        'past_key_values.0.value': makeGpuTensor('crop_v', keepLen),
+      };
+    };
+
+    return { session, cropKvFn, liveGpuTensors, calls, cropCalls };
+  }
+
+  const msgs = [
+    { role: 'system', content: 'sys '.repeat(40) },
+    { role: 'user', content: `Context: {"state":{}}\nRequest: create` },
+  ];
+
+  // 1. Baseline non-speculative output
+  const sBase = makeSpecSession();
+  const decBase = createFastWebGpuDecoder({
+    model: { sessions: { model: sBase.session }, config: { num_key_value_heads: 2, head_dim: 4 } },
+    tokenizer: mockTok,
+    TensorCtor: Tensor,
+    eosIds: [EOS_A],
+    forcedPrefixIds: [82],
+    speculative: false,
+    cropKvFn: sBase.cropKvFn,
+  });
+  await decBase.warmup();
+  const baseRes = await decBase.generate({ messages: msgs, useKvCache: false });
+
+  // 2. Speculative with scripted drafter: partial accept (step 1: [11, 99]), full accept (step 2: [13, 14]),
+  // and mid-draft '\nend' hit (step 3: [16, 17] -> stops at 16 without emitting 17 or cropping)
+  const scriptedDrafter = {
+    draft(_prompt, genSoFar) {
+      const last = genSoFar.at(-1);
+      if (last === 10) return [11, 99]; // 11 hits, 99 misses -> 1 accept, crop needed
+      if (last === 12) return [13, 14]; // both hit -> 2 accepts + bonus 15, NO crop
+      if (last === 15) return [16, 17]; // 16 triggers '\nend', must stop before 17, NO crop
+      return [];
+    },
+  };
+  const sSpec = makeSpecSession();
+  const decSpec = createFastWebGpuDecoder({
+    model: { sessions: { model: sSpec.session }, config: { num_key_value_heads: 2, head_dim: 4 } },
+    tokenizer: mockTok,
+    TensorCtor: Tensor,
+    eosIds: [EOS_A],
+    forcedPrefixIds: [82],
+    speculative: true,
+    specDrafter: scriptedDrafter,
+    cropKvFn: sSpec.cropKvFn,
+  });
+  await decSpec.warmup();
+  assert.equal(decSpec.getCacheStats().supportsSpecLogits, true);
+  const warmupCropCount = sSpec.cropCalls.length;
+  const callsBeforeGen = sSpec.calls.length;
+  assert.equal(warmupCropCount, 1);
+
+  const specRes = await decSpec.generate({ messages: msgs, useKvCache: false });
+  assert.equal(specRes.text, baseRes.text);
+  assert.deepEqual(specRes.generatedTokenIds, baseRes.generatedTokenIds);
+  assert.equal(specRes.specEnabled, true);
+  assert.equal(specRes.specForwardSteps, 3);
+  assert.equal(specRes.specDraftedTokens, 6);
+  assert.equal(specRes.specAcceptedTokens, 4); // 11 + 13 + 14 + 16
+  assert.equal(specRes.specCropCount, 1);      // ONLY step 1 needed crop!
+  assert.equal(sSpec.cropCalls.length - warmupCropCount, 1);
+  assert.equal(sSpec.cropCalls.at(-1).keepLen, sSpec.calls[callsBeforeGen + 1].pastLen + 2);
+  assert.equal(sSpec.liveGpuTensors.size, 0);
+
+  // 3. Stage B logits detection (rows=1) in warmup gracefully disables speculative drafting
+  const sStageB = makeSpecSession({ forceSeqOutOne: true });
+  const decStageB = createFastWebGpuDecoder({
+    model: { sessions: { model: sStageB.session }, config: { num_key_value_heads: 2, head_dim: 4 } },
+    tokenizer: mockTok,
+    TensorCtor: Tensor,
+    eosIds: [EOS_A],
+    forcedPrefixIds: [82, 10],
+    speculative: true,
+    specDrafter: scriptedDrafter,
+    cropKvFn: sStageB.cropKvFn,
+  });
+  await decStageB.warmup();
+  assert.equal(decStageB.getCacheStats().supportsSpecLogits, false);
+  const stageBRes = await decStageB.generate({ messages: msgs, useKvCache: false });
+  assert.equal(stageBRes.specEnabled, false);
+  assert.equal(sStageB.cropCalls.length, 0);
+  assert.equal(sStageB.liveGpuTensors.size, 0);
+
+  // 4. Mid-draft abort cleans up GPU tensors cleanly
+  const abortController = new AbortController();
+  const sAbort = makeSpecSession();
+  const decAbort = createFastWebGpuDecoder({
+    model: { sessions: { model: sAbort.session }, config: { num_key_value_heads: 2, head_dim: 4 } },
+    tokenizer: mockTok,
+    TensorCtor: Tensor,
+    eosIds: [EOS_A],
+    forcedPrefixIds: [82],
+    speculative: true,
+    specDrafter: scriptedDrafter,
+    cropKvFn: sAbort.cropKvFn,
+  });
+  await decAbort.warmup();
+  let seen = 0;
+  const abortedRes = await decAbort.generate({
+    messages: msgs,
+    useKvCache: false,
+    abortSignal: abortController.signal,
+    onToken: () => {
+      seen += 1;
+      if (seen === 2) abortController.abort();
+    },
+  });
+  assert.equal(abortedRes.aborted, true);
+  assert.equal(sAbort.liveGpuTensors.size, 0);
+
+  decBase.dispose();
+  decSpec.dispose();
+  decStageB.dispose();
+  decAbort.dispose();
 });

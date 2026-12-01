@@ -202,12 +202,16 @@ export async function auditOnnxGraph(modelPath) {
   const logitsOutput = outputs.find((o) => o.name === 'logits');
   const logitsNode = producerByOutput.get('logits') ?? null;
   const logitsInputNode = logitsNode ? producerByOutput.get(logitsNode.inputs[0]) ?? null : null;
+  const logitsMode = logitsInputNode?.op === 'Slice'
+    ? 'adaptive-slice'
+    : ['Gather', 'GatherElements'].includes(logitsInputNode?.op)
+      ? 'last-gather'
+      : 'full';
   const logitsRunsOnFullSeqLen = Boolean(
     logitsOutput &&
     logitsOutput.shape?.[1] === 'sequence_length' &&
     logitsNode?.op === 'MatMulNBits' &&
-    logitsInputNode &&
-    !['Slice', 'Gather', 'GatherElements'].includes(logitsInputNode.op),
+    logitsMode === 'full',
   );
 
   const embedNode = nodes.find((n) => n.op === 'GatherBlockQuantized');
@@ -249,6 +253,7 @@ export async function auditOnnxGraph(modelPath) {
     hasNumLogitsToKeep: inputs.some((i) => i.name === 'num_logits_to_keep'),
     outputs: nonPkvOutputs,
     pkvOutputCount: pkvOutputs.length,
+    logitsMode,
     logitsRunsOnFullSeqLen,
     opCounts,
     quantizedOps,

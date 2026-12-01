@@ -93,12 +93,19 @@ self.onmessage = async (event) => {
 
     if (type === 'generate') {
       if (!fastDecoder || !tokenizer) throw new Error('Model is not loaded');
-      const { messages, maxNewTokens = 256, forcedPrefix = true, useKvCache = true } = payload;
+      const {
+        messages,
+        maxNewTokens = 256,
+        forcedPrefix = true,
+        useKvCache = true,
+        speculative,
+      } = payload;
       const out = await fastDecoder.generate({
         messages,
         maxNewTokens,
         forcedPrefix,
         useKvCache,
+        ...(speculative !== undefined ? { speculative } : {}),
       });
 
       self.postMessage({
@@ -124,6 +131,13 @@ self.onmessage = async (event) => {
           argmaxTotalMs: out.argmaxTotalMs,
           trackerTotalMs: out.trackerTotalMs,
           hasGpuArgMax: out.hasGpuArgMax,
+          specEnabled: out.specEnabled,
+          specForwardSteps: out.specForwardSteps,
+          specDraftedTokens: out.specDraftedTokens,
+          specAcceptedTokens: out.specAcceptedTokens,
+          specCropCount: out.specCropCount,
+          specCropTotalMs: out.specCropTotalMs,
+          specTokensPerStep: out.specTokensPerStep,
           processorTotalMs: out.argmaxTotalMs,
           stoppingCriteriaTotalMs: out.trackerTotalMs,
           generatedTokenIds: out.generatedTokenIds,

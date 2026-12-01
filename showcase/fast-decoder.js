@@ -3,21 +3,25 @@ import {
   SATSUKI_PREFIX_TEXT,
   finalizeDslText,
 } from './runtime-helpers.js';
+import {
+  buildKvCropOnnxBytes,
+  cropCpuKvMap,
+  createHybridSpeculativeDrafter,
+} from './speculative-helpers.js';
 
 /**
  * Zero-allocation greedy argmax directly over logits buffer, skipping EOS IDs.
  * Supports Uint16Array IEEE-754 float16 bit representation (exact -0/+0 parity)
  * as well as Float16Array / Float32Array.
  */
-export function argmaxFp16ExcludingEos(data, eosSet) {
-  const len = data.length;
+export function argmaxFp16ExcludingEos(data, eosSet, startOffset = 0, length = data.length - startOffset) {
   let bestIdx = -1;
 
   if (data instanceof Uint16Array) {
     let bestKey = -Infinity;
-    for (let i = 0; i < len; i += 1) {
+    for (let i = 0; i < length; i += 1) {
       if (eosSet && eosSet.has(i)) continue;
-      const u = data[i];
+      const u = data[startOffset + i];
       const abs = u & 0x7fff;
       if (abs > 0x7c00) continue; // skip NaN
       const key = abs === 0 ? 0 : (u & 0x8000 ? -abs : u);
@@ -28,9 +32,9 @@ export function argmaxFp16ExcludingEos(data, eosSet) {
     }
   } else {
     let bestVal = -Infinity;
-    for (let i = 0; i < len; i += 1) {
+    for (let i = 0; i < length; i += 1) {
       if (eosSet && eosSet.has(i)) continue;
-      const v = data[i];
+      const v = data[startOffset + i];
       if (Number.isNaN(v)) continue;
       if (v > bestVal) {
         bestVal = v;
@@ -40,7 +44,7 @@ export function argmaxFp16ExcludingEos(data, eosSet) {
   }
 
   if (bestIdx >= 0) return bestIdx;
-  for (let i = 0; i < len; i += 1) {
+  for (let i = 0; i < length; i += 1) {
     if (!eosSet || !eosSet.has(i)) return i;
   }
   return 0;
@@ -160,6 +164,11 @@ export function createFastWebGpuDecoder({
   eosIds = [151645, 151643],
   forcedPrefixIds = null,
   maxCachedSceneTokens = 1536,
+  speculative = true,
+  maxDraftTokens = 5,
+  specMinConfidence = 0.55,
+  specDrafter = null,
+  cropKvFn = null,
 } = {}) {
   const session = model.sessions?.model;
   if (!session) {
@@ -172,6 +181,16 @@ export function createFastWebGpuDecoder({
   const hasNumLogitsToKeep = inputNameSet.has('num_logits_to_keep');
   const hasPositionIds = inputNameSet.has('position_ids');
   const hasUseCacheBranch = inputNameSet.has('use_cache_branch');
+  const defaultSpeculative = Boolean(speculative && !hasGpuArgMax);
+  const drafter = specDrafter ?? (
+    defaultSpeculative
+      ? createHybridSpeculativeDrafter({
+          eosIds,
+          maxDraftTokens,
+          minConfidence: specMinConfidence,
+        })
+      : null
+  );
 
   const { numLayers, kvHeads, headDim } = discoverKvLayout(session, model.config);
   const eosSet = new Set(Array.isArray(eosIds) ? eosIds.map(Number) : [Number(eosIds)]);
@@ -198,6 +217,45 @@ export function createFastWebGpuDecoder({
 
   let systemCache = null;
   let sceneCache = null;
+  let supportsSpecLogits = null;
+  let cropSession = null;
+  let cropSessionPromise = null;
+
+  async function getCropSession() {
+    if (cropSession) return cropSession;
+    if (cropKvFn || typeof session.constructor?.create !== 'function') return null;
+    if (!cropSessionPromise) {
+      const kvPrefLoc = Object.fromEntries(kvOutputNames.map((name) => [name, 'gpu-buffer']));
+      const cropBytes = buildKvCropOnnxBytes({ numLayers, kvHeads, headDim });
+      cropSessionPromise = session.constructor.create(cropBytes, {
+        executionProviders: ['webgpu'],
+        preferredOutputLocation: kvPrefLoc,
+      }).then((created) => {
+        cropSession = created;
+        return created;
+      });
+    }
+    return cropSessionPromise;
+  }
+
+  async function cropKv(kvMap, keepLen) {
+    if (cropKvFn) {
+      return cropKvFn(kvMap, keepLen, OrtTensor);
+    }
+    const activeCrop = await getCropSession();
+    if (!activeCrop) {
+      return cropCpuKvMap(kvMap, keepLen, OrtTensor);
+    }
+    const feeds = {
+      ends: new OrtTensor('int64', new BigInt64Array([BigInt(keepLen)]), [1]),
+    };
+    for (let i = 0; i < kvInputNames.length; i += 1) {
+      const pastName = kvInputNames[i][0];
+      feeds[pastName] = kvMap[pastName];
+    }
+    const croppedOut = await activeCrop.run(feeds);
+    return extractPresentAsPast(croppedOut);
+  }
 
   function getProtectedSet() {
     const protectedSet = new Set();
@@ -291,21 +349,42 @@ export function createFastWebGpuDecoder({
 
   async function warmup() {
     const t0 = performance.now();
-    const warmTokens = forcedPrefixIds?.length ? forcedPrefixIds : [151644, 8948, 198];
+    const warmTokens = forcedPrefixIds?.length >= 2 && forcedPrefixIds.length <= 8
+      ? forcedPrefixIds
+      : [151644, 8948];
     let curKv = null;
     try {
       const feeds0 = buildFeeds(warmTokens, warmTokens.length, null, 0);
       const out0 = await session.run(feeds0);
+      const logitsSeqOut = out0.logits?.dims?.length >= 2 ? out0.logits.dims.at(-2) : 1;
+      supportsSpecLogits = Boolean(!hasGpuArgMax && logitsSeqOut === warmTokens.length);
       const nextTok = await selectTokenFromOutputs(out0);
       curKv = extractPresentAsPast(out0);
       disposeNonKvOutputs(out0);
 
       const feeds1 = buildFeeds([nextTok], warmTokens.length + 1, curKv, warmTokens.length);
       const out1 = await session.run(feeds1);
-      await selectTokenFromOutputs(out1);
+      const nextTok2 = await selectTokenFromOutputs(out1);
       disposeTransientKv(curKv, getProtectedSet());
       curKv = extractPresentAsPast(out1);
       disposeNonKvOutputs(out1);
+
+      if (defaultSpeculative && supportsSpecLogits) {
+        await getCropSession();
+        const verifyCount = Math.min(maxDraftTokens + 1, 6);
+        const verifyToks = new Array(verifyCount).fill(nextTok2);
+        const verifyFeeds = buildFeeds(verifyToks, warmTokens.length + 1 + verifyCount, curKv, warmTokens.length + 1);
+        const outVerify = await session.run(verifyFeeds);
+        await selectTokenFromOutputs(outVerify);
+        disposeTransientKv(curKv, getProtectedSet());
+        const verifyKv = extractPresentAsPast(outVerify);
+        curKv = verifyKv;
+        disposeNonKvOutputs(outVerify);
+
+        const cropped = await cropKv(verifyKv, warmTokens.length + 1);
+        disposeTransientKv(verifyKv, getProtectedSet());
+        curKv = cropped;
+      }
     } finally {
       disposeTransientKv(curKv, getProtectedSet());
     }
@@ -317,6 +396,7 @@ export function createFastWebGpuDecoder({
     maxNewTokens = 256,
     forcedPrefix = true,
     useKvCache = true,
+    speculative = defaultSpeculative,
     onLine = null,
     onToken = null,
     abortSignal = null,
@@ -455,12 +535,30 @@ export function createFastWebGpuDecoder({
       const decodeStepIds = [];
       const tokenTimes = [];
       const prefillDelta = promptIds.slice(matchedLen);
+      let useSpec = Boolean(
+        speculative &&
+        !hasGpuArgMax &&
+        drafter &&
+        maxDraftTokens > 0 &&
+        supportsSpecLogits !== false,
+      );
+      let specForwardSteps = 0;
+      let specDraftedTokens = 0;
+      let specAcceptedTokens = 0;
+      let specCropCount = 0;
+      let specCropTotalMs = 0;
 
       // Suffix prefill step
       const tfPrefill0 = performance.now();
       const prefillFeeds = buildFeeds(prefillDelta, promptIds.length, matchedKv, matchedLen);
       const prefillOut = await session.run(prefillFeeds);
       forwardTotalMs += performance.now() - tfPrefill0;
+
+      const prefillLogitsSeq = prefillOut.logits?.dims?.length >= 2 ? prefillOut.logits.dims.at(-2) : 1;
+      if (supportsSpecLogits === null && !hasGpuArgMax && prefillDelta.length >= 2 && prefillDelta.length <= 8) {
+        supportsSpecLogits = prefillLogitsSeq === prefillDelta.length;
+        if (!supportsSpecLogits) useSpec = false;
+      }
 
       const ta0 = performance.now();
       let nextToken = await selectTokenFromOutputs(prefillOut);
@@ -472,17 +570,19 @@ export function createFastWebGpuDecoder({
       const tFirstTok = performance.now();
       tokenTimes.push(tFirstTok);
       decodeStepIds.push(nextToken);
+      const allGeneratedIds = useForcedPrefix ? [...forcedPrefixIds, nextToken] : [nextToken];
       onToken?.(nextToken);
 
       const tt0 = performance.now();
       tracker.pushToken(nextToken);
       trackerTotalMs += performance.now() - tt0;
 
-      // Pre-allocated buffers for the tight decode loop
-      const singleTokenBuf = new BigInt64Array(1);
-      const maxTotalLen = promptIds.length + effectiveMaxNewTokens;
+      // Pre-allocated buffers for the decode / speculative-verify loop
+      const maxStepTokens = maxDraftTokens + 1;
+      const stepIdsBuf = new BigInt64Array(maxStepTokens);
+      const maxTotalLen = promptIds.length + effectiveMaxNewTokens + maxStepTokens;
       const fullMaskBuf = new BigInt64Array(maxTotalLen).fill(1n);
-      const posBuf = hasPositionIds ? new BigInt64Array(1) : null;
+      const posBuf = hasPositionIds ? new BigInt64Array(maxStepTokens) : null;
 
       let totalLen = promptIds.length;
       while (
@@ -490,16 +590,31 @@ export function createFastWebGpuDecoder({
         !abortSignal?.aborted &&
         decodeStepIds.length < effectiveMaxNewTokens
       ) {
-        singleTokenBuf[0] = BigInt(nextToken);
+        const remaining = effectiveMaxNewTokens - decodeStepIds.length;
+        const draft = useSpec && remaining > 1
+          ? drafter.draft(promptIds, allGeneratedIds, Math.min(maxDraftTokens, remaining - 1))
+          : [];
+        const stepLen = 1 + draft.length;
+        specForwardSteps += 1;
+        specDraftedTokens += draft.length;
+
+        stepIdsBuf[0] = BigInt(nextToken);
+        for (let d = 0; d < draft.length; d += 1) {
+          stepIdsBuf[1 + d] = BigInt(draft[d]);
+        }
         const stepFeeds = {
-          input_ids: new OrtTensor('int64', singleTokenBuf, [1, 1]),
-          attention_mask: new OrtTensor('int64', fullMaskBuf.subarray(0, totalLen + 1), [1, totalLen + 1]),
+          input_ids: new OrtTensor('int64', stepIdsBuf.subarray(0, stepLen), [1, stepLen]),
+          attention_mask: new OrtTensor('int64', fullMaskBuf.subarray(0, totalLen + stepLen), [1, totalLen + stepLen]),
         };
         if (hasPositionIds) {
-          posBuf[0] = BigInt(totalLen);
-          stepFeeds.position_ids = new OrtTensor('int64', posBuf, [1, 1]);
+          for (let i = 0; i < stepLen; i += 1) posBuf[i] = BigInt(totalLen + i);
+          stepFeeds.position_ids = new OrtTensor('int64', posBuf.subarray(0, stepLen), [1, stepLen]);
         }
-        if (hasNumLogitsToKeep) stepFeeds.num_logits_to_keep = keepOneTensor;
+        if (hasNumLogitsToKeep) {
+          stepFeeds.num_logits_to_keep = stepLen === 1
+            ? keepOneTensor
+            : new OrtTensor('int64', new BigInt64Array([BigInt(stepLen)]), []);
+        }
         if (hasUseCacheBranch) stepFeeds.use_cache_branch = trueBoolTensor;
         for (let i = 0; i < kvInputNames.length; i += 1) {
           const pastName = kvInputNames[i][0];
@@ -511,21 +626,96 @@ export function createFastWebGpuDecoder({
         forwardTotalMs += performance.now() - tf0;
 
         disposeTransientKv(curKv, getProtectedSet());
-        curKv = extractPresentAsPast(stepOut);
+        const stepKv = extractPresentAsPast(stepOut);
+        curKv = stepKv;
 
-        const ts0 = performance.now();
-        nextToken = await selectTokenFromOutputs(stepOut);
-        argmaxTotalMs += performance.now() - ts0;
+        let finished = false;
+        let accepted = 0;
+        let nextVerifiedToken = null;
+        if (hasGpuArgMax) {
+          const ts0 = performance.now();
+          const verifiedTok = await selectTokenFromOutputs(stepOut);
+          argmaxTotalMs += performance.now() - ts0;
+          tokenTimes.push(performance.now());
+          decodeStepIds.push(verifiedTok);
+          allGeneratedIds.push(verifiedTok);
+          onToken?.(verifiedTok);
+          const tk0 = performance.now();
+          tracker.pushToken(verifiedTok);
+          trackerTotalMs += performance.now() - tk0;
+          if (tracker.stoppedReason || abortSignal?.aborted || decodeStepIds.length >= effectiveMaxNewTokens) {
+            finished = true;
+          } else {
+            nextVerifiedToken = verifiedTok;
+          }
+        } else {
+          const logitsTensor = stepOut.logits;
+          const logitsData = logitsTensor.location === 'gpu-buffer'
+            ? await logitsTensor.getData()
+            : logitsTensor.data;
+          const vocab = logitsTensor.dims.at(-1);
+          const seqOut = logitsTensor.dims.length >= 2 ? logitsTensor.dims.at(-2) : 1;
+          if (stepLen > 1 && seqOut < stepLen) {
+            supportsSpecLogits = false;
+            disposeNonKvOutputs(stepOut);
+            throw new Error(`Speculative verify expected ${stepLen} logits rows, received ${seqOut}`);
+          }
+          if (stepLen > 1 && supportsSpecLogits === null) {
+            supportsSpecLogits = true;
+          }
+          const verifyCount = Math.min(seqOut, stepLen);
+          for (let i = 0; i < verifyCount; i += 1) {
+            const ts0 = performance.now();
+            const verifiedTok = argmaxFp16ExcludingEos(logitsData, eosSet, i * vocab, vocab);
+            argmaxTotalMs += performance.now() - ts0;
+
+            tokenTimes.push(performance.now());
+            decodeStepIds.push(verifiedTok);
+            allGeneratedIds.push(verifiedTok);
+            onToken?.(verifiedTok);
+
+            const tk0 = performance.now();
+            tracker.pushToken(verifiedTok);
+            trackerTotalMs += performance.now() - tk0;
+
+            const draftHit = i < draft.length && verifiedTok === draft[i];
+            if (draftHit) {
+              accepted += 1;
+              specAcceptedTokens += 1;
+            }
+            if (
+              tracker.stoppedReason ||
+              abortSignal?.aborted ||
+              decodeStepIds.length >= effectiveMaxNewTokens
+            ) {
+              finished = true;
+              break;
+            }
+            if (!draftHit) {
+              nextVerifiedToken = verifiedTok;
+              break;
+            }
+          }
+        }
         disposeNonKvOutputs(stepOut);
 
-        totalLen += 1;
-        tokenTimes.push(performance.now());
-        decodeStepIds.push(nextToken);
-        onToken?.(nextToken);
-
-        const tk0 = performance.now();
-        tracker.pushToken(nextToken);
-        trackerTotalMs += performance.now() - tk0;
+        if (abortSignal?.aborted) {
+          return { aborted: true };
+        }
+        if (finished) {
+          break;
+        }
+        nextToken = nextVerifiedToken;
+        const keepLen = totalLen + 1 + accepted;
+        if (draft.length > 0 && accepted < draft.length) {
+          const tc0 = performance.now();
+          const croppedKv = await cropKv(stepKv, keepLen);
+          specCropTotalMs += performance.now() - tc0;
+          specCropCount += 1;
+          disposeTransientKv(stepKv, getProtectedSet());
+          curKv = croppedKv;
+        }
+        totalLen = keepLen;
       }
 
       if (abortSignal?.aborted) {
@@ -552,6 +742,10 @@ export function createFastWebGpuDecoder({
         ? +(((decodeSteps - 1) / decodeMs) * 1000).toFixed(2)
         : 0;
       const overallTps = totalGenMs > 0 ? +((tokens / totalGenMs) * 1000).toFixed(2) : 0;
+      const specDecodeTokens = Math.max(0, decodeSteps - 1);
+      const specTokensPerStep = specForwardSteps > 0
+        ? +(specDecodeTokens / specForwardSteps).toFixed(2)
+        : 1;
 
       return {
         aborted: false,
@@ -574,6 +768,13 @@ export function createFastWebGpuDecoder({
         argmaxTotalMs: +argmaxTotalMs.toFixed(2),
         trackerTotalMs: +trackerTotalMs.toFixed(2),
         hasGpuArgMax,
+        specEnabled: useSpec,
+        specForwardSteps,
+        specDraftedTokens,
+        specAcceptedTokens,
+        specCropCount,
+        specCropTotalMs: +specCropTotalMs.toFixed(2),
+        specTokensPerStep,
         generatedTokenIds: fullTokenIds,
       };
     } finally {
@@ -588,15 +789,23 @@ export function createFastWebGpuDecoder({
     sceneCache = null;
   }
 
+  function dispose() {
+    clearKvCache();
+    cropSession?.release?.().catch(() => {});
+    cropSession = null;
+    cropSessionPromise = null;
+  }
+
   return {
     warmup,
     generate,
     clearKvCache,
-    dispose: clearKvCache,
+    dispose,
     getCacheStats: () => ({
       systemSeqLen: systemCache?.seqLen ?? 0,
       sceneSeqLen: sceneCache?.seqLen ?? 0,
       hasGpuArgMax,
+      supportsSpecLogits,
     }),
   };
 }

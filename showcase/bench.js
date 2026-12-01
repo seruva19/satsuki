@@ -485,6 +485,12 @@ export async function runSatsukiBench({ paritySampleCount = 4 } = {}) {
     decodeSteps: statsFor(results.map((r) => r.decodeSteps).filter((v) => typeof v === 'number')),
     processorTotalMs: statsFor(results.map((r) => r.processorTotalMs)),
     stoppingCriteriaTotalMs: statsFor(results.map((r) => r.stoppingCriteriaTotalMs).filter((v) => typeof v === 'number')),
+    specTokensPerStep: statsFor(results.map((r) => r.specTokensPerStep).filter((v) => typeof v === 'number')),
+    specCropTotalMs: statsFor(results.map((r) => r.specCropTotalMs).filter((v) => typeof v === 'number')),
+    specAcceptedTokensTotal: results.reduce((sum, r) => sum + (r.specAcceptedTokens ?? 0), 0),
+    specDraftedTokensTotal: results.reduce((sum, r) => sum + (r.specDraftedTokens ?? 0), 0),
+    specForwardStepsTotal: results.reduce((sum, r) => sum + (r.specForwardSteps ?? 0), 0),
+    specCropCountTotal: results.reduce((sum, r) => sum + (r.specCropCount ?? 0), 0),
     timeToValidUiMs: statsFor(results.map((r) => r.timeToValidUiMs)),
     prodParity: {
       allMatch: parityCases.every((p) => p.textMatch && p.tokensMatch),
