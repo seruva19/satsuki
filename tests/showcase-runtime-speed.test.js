@@ -25,6 +25,7 @@ import {
   appendPrefixToInputs,
   createSingleFlightController,
   finalizeDslText,
+  loadShowcaseWebGpuModel,
   resolveForcedPrefixIds,
 } from '../showcase/runtime-helpers.js';
 
@@ -951,4 +952,92 @@ test('createFastWebGpuDecoder remaps extra_vocab_ids identically in regular and 
   assert.ok(specRes.activeVocabSize > BASE_VOCAB);
   assert.equal(liveGpuTensors.size, 0);
   decoder.dispose();
+});
+
+test('loadShowcaseWebGpuModel prefers hybrid ONNX with shared externalData and falls back to standard', async () => {
+  const calls = [];
+  const fakeAutoModel = {
+    async from_pretrained(modelId, opts) {
+      calls.push({ modelId, opts });
+      return { kind: opts.model_file_name ?? 'standard' };
+    },
+  };
+  const cb = () => {};
+  const hybridRes = await loadShowcaseWebGpuModel(fakeAutoModel, 'satsuki-qwen3-0.6b-webgpu', {
+    progress_callback: cb,
+  });
+  assert.equal(hybridRes.modelVariant, 'hybrid');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].opts.model_file_name, 'model_hybrid');
+  assert.equal(calls[0].opts.use_external_data_format, false);
+  assert.deepEqual(calls[0].opts.session_options, {
+    externalData: [{ path: 'model_q4f16.onnx_data', data: 'onnx/model_q4f16.onnx_data' }],
+  });
+  assert.equal(calls[0].opts.progress_callback, cb);
+
+  // Fallback when hybrid ONNX is missing / fails
+  const fallbackCalls = [];
+  const origWarn = console.warn;
+  console.warn = () => {};
+  try {
+    const failingAutoModel = {
+      async from_pretrained(_modelId, opts) {
+        fallbackCalls.push(opts);
+        if (opts.model_file_name === 'model_hybrid') {
+          throw new Error('404 Not Found: onnx/model_hybrid_q4f16.onnx');
+        }
+        return { kind: 'standard' };
+      },
+    };
+    const fbRes = await loadShowcaseWebGpuModel(failingAutoModel, 'satsuki-qwen3-0.6b-webgpu');
+    assert.equal(fbRes.modelVariant, 'standard');
+    assert.equal(fbRes.model.kind, 'standard');
+    assert.equal(fallbackCalls.length, 2);
+    assert.equal(fallbackCalls[0].model_file_name, 'model_hybrid');
+    assert.equal(fallbackCalls[1].model_file_name, undefined);
+  } finally {
+    console.warn = origWarn;
+  }
+
+  // Explicit preferHybrid: false skips hybrid attempt
+  const stdCalls = [];
+  const stdRes = await loadShowcaseWebGpuModel(
+    {
+      async from_pretrained(_id, opts) {
+        stdCalls.push(opts);
+        return { kind: 'standard' };
+      },
+    },
+    'satsuki-qwen3-0.6b-webgpu',
+    { preferHybrid: false },
+  );
+  assert.equal(stdRes.modelVariant, 'standard');
+  assert.equal(stdCalls.length, 1);
+  assert.equal(stdCalls[0].model_file_name, undefined);
+});
+
+test('buildActiveExtraVocabIds covers space-delimited symbol+quote boundary tokens like 0 * * * *', async () => {
+  const localModelRoot = resolve('artifacts');
+  const modelDir = resolve(localModelRoot, 'satsuki-qwen3-0.6b-webgpu');
+  if (!existsSync(resolve(modelDir, 'tokenizer.json'))) return;
+
+  env.allowRemoteModels = false;
+  env.allowLocalModels = true;
+  env.localModelPath = `${localModelRoot}/`;
+  const tok = await AutoTokenizer.from_pretrained('satsuki-qwen3-0.6b-webgpu');
+
+  const promptMsgs = [
+    { role: 'system', content: 'sys' },
+    { role: 'user', content: 'Context: {"state":{"k8s":{"schedule":"0 * * * *"}}}\nRequest: placeholder "0 * * * *"' },
+  ];
+  const extraSet = new Set(buildActiveExtraVocabIds({ tokenizer: tok, messages: promptMsgs }));
+  const targetIds = Array.from(
+    tok.encode('placeholder="0 * * * *" bind=k8s.schedule', { add_special_tokens: false }),
+    Number,
+  );
+  for (const tid of targetIds) {
+    if (tid >= 16384) {
+      assert.ok(extraSet.has(tid), `Expected token ${tid} (${JSON.stringify(tok.decode([tid]))}) in extraSet`);
+    }
+  }
 });

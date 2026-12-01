@@ -250,7 +250,7 @@ export function buildActiveExtraVocabIds({
     if (words.size > 0) {
       const chunks = [];
       for (const w of words) {
-        chunks.push(w, `a ${w}`, `=${w}`, `-${w}`, `"${w}`, `${w}"`, `${w}"\n`, `.${w}`);
+        chunks.push(w, `a ${w}`, `=${w}`, `-${w}`, `"${w}`, `${w}"`, `a ${w}" `, `${w}"\n`, `.${w}`);
       }
       const encoded = tokenizer.encode(chunks.join('\n'), { add_special_tokens: false });
       for (const id of encoded) addId(id);

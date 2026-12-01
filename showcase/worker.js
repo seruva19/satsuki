@@ -1,6 +1,6 @@
 import { AutoModelForCausalLM, AutoTokenizer, Tensor, env } from '@huggingface/transformers';
 import { createFastWebGpuDecoder } from './fast-decoder.js';
-import { createSingleFlightController, resolveForcedPrefixIds } from './runtime-helpers.js';
+import { createSingleFlightController, loadShowcaseWebGpuModel, resolveForcedPrefixIds } from './runtime-helpers.js';
 
 env.allowRemoteModels = false;
 env.allowLocalModels = true;
@@ -54,11 +54,12 @@ self.onmessage = async (event) => {
         self.postMessage({ id, type: 'progress', payload: p });
       };
       tokenizer = await AutoTokenizer.from_pretrained(modelId, { progress_callback });
-      model = await AutoModelForCausalLM.from_pretrained(modelId, {
-        dtype: 'q4f16',
-        device: 'webgpu',
+      const loaded = await loadShowcaseWebGpuModel(AutoModelForCausalLM, modelId, {
         progress_callback,
+        preferHybrid: payload?.preferHybrid !== false,
       });
+      model = loaded.model;
+      const modelVariant = loaded.modelVariant;
       forcedPrefixIds = resolveForcedPrefixIds(tokenizer);
       const eosRaw = model.generation_config?.eos_token_id ?? [151645, 151643];
       const eosIds = Array.isArray(eosRaw) ? eosRaw : [eosRaw];
@@ -77,7 +78,7 @@ self.onmessage = async (event) => {
         warmupMs = await fastDecoder.warmup();
       }
 
-      self.postMessage({ id, type: 'loaded', payload: { modelId, gpuInfo, warmupMs } });
+      self.postMessage({ id, type: 'loaded', payload: { modelId, modelVariant, gpuInfo, warmupMs } });
       return;
     }
 

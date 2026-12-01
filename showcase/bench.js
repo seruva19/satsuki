@@ -442,7 +442,7 @@ export async function runSatsukiBench({ paritySampleCount = 4 } = {}) {
   setStatus('Loading production worker.js for parity check...');
   const prodClient = createWorkerClient(new URL('./worker.js', import.meta.url));
   const prodLoadT0 = performance.now();
-  await prodClient.call('load', { modelId: 'satsuki-qwen3-0.6b-webgpu' });
+  const prodLoad = await prodClient.call('load', { modelId: 'satsuki-qwen3-0.6b-webgpu' });
   const prodWorkerLoadMs = +(performance.now() - prodLoadT0).toFixed(2);
 
   const parityIds = ['create_long', 'edit_short_add_canary', 'edit_long_ctx_set', 'unsupported_stop'].slice(0, paritySampleCount);
@@ -496,6 +496,7 @@ export async function runSatsukiBench({ paritySampleCount = 4 } = {}) {
     prodParity: {
       allMatch: parityCases.every((p) => p.textMatch && p.tokensMatch),
       prodWorkerLoadMs,
+      prodWorkerModelVariant: prodLoad?.modelVariant ?? null,
       cases: parityCases,
     },
   };

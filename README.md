@@ -23,7 +23,7 @@ Model weights are loaded separately and are not bundled inside the repository.
 
 ## Showcase
 
-Place the WebGPU weights (~466 MiB) in `artifacts/satsuki-qwen3-0.6b-webgpu/` (downloaded from [AkaneTendo25/satsuki-qwen3-0.6b](https://huggingface.co/AkaneTendo25/satsuki-qwen3-0.6b) or exported via the notebook below), then start the local showcase:
+Place the WebGPU weights (~466 MiB; `onnx/model_q4f16.onnx`, `onnx/model_hybrid_q4f16.onnx`, and shared `onnx/model_q4f16.onnx_data`) in `artifacts/satsuki-qwen3-0.6b-webgpu/` (downloaded from [AkaneTendo25/satsuki-qwen3-0.6b](https://huggingface.co/AkaneTendo25/satsuki-qwen3-0.6b) or exported via the notebook below), then start the local showcase:
 
 ```bash
 npm run showcase

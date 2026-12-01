@@ -188,6 +188,7 @@ let toastTimer = null;
 let lastSubmittedKey = '';
 let activeGenId = null;
 let previewUi = null;
+const streamedPreviewIds = new Set();
 const pending = new Map();
 
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -471,6 +472,12 @@ $('reset-btn').addEventListener('click', () => {
   $('canvas').hidden = true;
   $('dsl-out').textContent = '—';
   $('latency').textContent = '';
+  renderCount = 0;
+  $('m-runs').textContent = '0';
+  $('m-latency').textContent = '—';
+  $('m-tps').textContent = '—';
+  $('m-tokens').textContent = '—';
+  $('m-compile').textContent = '—';
   $('action-toast').hidden = true;
   showBanner('');
   setMode('create');
@@ -490,7 +497,60 @@ $('prompt-input').addEventListener('keydown', (e) => {
   }
 });
 
+const ANIM_CLASSES = ['satsuki-anim-materialize', 'satsuki-anim-edit-add', 'satsuki-anim-edit-update'];
+
+function snapshotControlSignatures(spec) {
+  const map = new Map();
+  function walk(node) {
+    if (!node || typeof node !== 'object') return;
+    if (node.id) {
+      map.set(node.id, JSON.stringify({ ...node, children: undefined }));
+    }
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) walk(child);
+    }
+  }
+  walk(spec?.root);
+  return map;
+}
+
+function getControlElementMap(rootEl) {
+  const map = new Map();
+  if (!rootEl) return map;
+  const rootChild = rootEl.firstElementChild;
+  for (const node of rootEl.querySelectorAll('[data-satsuki-id]')) {
+    const id = node.getAttribute('data-satsuki-id');
+    if (!id) continue;
+    const target = node.closest(`[data-satsuki-wrapper-id="${id}"]`) ?? node;
+    if (target === rootChild) continue;
+    if (
+      target.classList.contains('satsuki-column') ||
+      target.classList.contains('satsuki-row') ||
+      target.classList.contains('satsuki-grid')
+    ) {
+      continue;
+    }
+    map.set(id, target);
+  }
+  return map;
+}
+
+function applyOneShotAnim(el, className, delayMs = 0) {
+  if (!el) return;
+  el.classList.remove(...ANIM_CLASSES);
+  el.style.setProperty('--satsuki-stagger', `${delayMs}ms`);
+  void el.offsetWidth;
+  el.classList.add(className);
+  const cleanup = () => {
+    el.classList.remove(className);
+    el.style.removeProperty('--satsuki-stagger');
+  };
+  el.addEventListener('animationend', cleanup, { once: true });
+  setTimeout(cleanup, 1200 + delayMs);
+}
+
 function clearPreview() {
+  streamedPreviewIds.clear();
   const previewEl = $('canvas-preview');
   if (previewEl) {
     previewEl.hidden = true;
@@ -530,6 +590,12 @@ function renderStreamingPreview(textSoFar, stateSnapshot) {
     previewUi.commitPrepared(compiled.transaction, previewUi.getRevisions());
     $('canvas').hidden = true;
     previewEl.hidden = false;
+    for (const [id, el] of getControlElementMap(previewEl)) {
+      if (!streamedPreviewIds.has(id)) {
+        streamedPreviewIds.add(id);
+        applyOneShotAnim(el, 'satsuki-anim-materialize', 0);
+      }
+    }
   } catch {
     // Ignore incomplete/uncompilable partial chunks during streaming
   }
@@ -574,6 +640,7 @@ async function executeRun({ request, mode }) {
 
   lastSubmittedKey = `${mode}::${request}`;
   busy = true;
+  streamedPreviewIds.clear();
   syncControls();
   showBanner('');
   setPill('busy', 'Rendering…');
@@ -650,6 +717,8 @@ async function executeRun({ request, mode }) {
       updateMetrics({ ms, tokens, compileMs });
       showBanner(`Clarification needed: ${parsed.question} (${parsed.candidates.join(', ')})`);
     } else {
+      const prevSigs = mode === 'edit' ? snapshotControlSignatures(currentSpec) : null;
+      const seenInPreview = new Set(streamedPreviewIds);
       currentSpec = compiled.transaction.spec;
       renderCount += 1;
       clearPreview();
@@ -657,6 +726,35 @@ async function executeRun({ request, mode }) {
       canvasEl.hidden = false;
       void canvasEl.offsetWidth;
       canvasEl.classList.add('just-rendered');
+
+      const nextMap = getControlElementMap(canvasEl);
+      if (mode === 'create') {
+        if (seenInPreview.size > 0) {
+          let extraIdx = 0;
+          for (const [id, el] of nextMap) {
+            if (!seenInPreview.has(id)) {
+              applyOneShotAnim(el, 'satsuki-anim-materialize', extraIdx * 35);
+              extraIdx += 1;
+            }
+          }
+        } else {
+          let idx = 0;
+          for (const el of nextMap.values()) {
+            applyOneShotAnim(el, 'satsuki-anim-materialize', idx * 40);
+            idx += 1;
+          }
+        }
+      } else if (mode === 'edit' && prevSigs) {
+        const nextSigs = snapshotControlSignatures(currentSpec);
+        for (const [id, el] of nextMap) {
+          if (!prevSigs.has(id)) {
+            applyOneShotAnim(el, 'satsuki-anim-edit-add', 0);
+          } else if (prevSigs.get(id) !== nextSigs.get(id)) {
+            applyOneShotAnim(el, 'satsuki-anim-edit-update', 0);
+          }
+        }
+      }
+
       updateMetrics({ ms, tokens, compileMs });
       if (mode === 'create') setMode('edit');
     }

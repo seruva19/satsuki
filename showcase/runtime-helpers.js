@@ -287,3 +287,47 @@ export function createSingleFlightController() {
     },
   };
 }
+
+/**
+ * Loads the accelerated hybrid WebGPU ONNX graph (`onnx/model_hybrid_<dtype>.onnx` sharing
+ * `onnx/model_<dtype>.onnx_data`) when available, cleanly falling back to the standard ONNX
+ * release file when loading an older snapshot or when `preferHybrid` is false.
+ */
+export async function loadShowcaseWebGpuModel(
+  AutoModelForCausalLM,
+  modelId,
+  {
+    progress_callback = undefined,
+    preferHybrid = true,
+    dtype = 'q4f16',
+    device = 'webgpu',
+  } = {},
+) {
+  if (preferHybrid) {
+    try {
+      const model = await AutoModelForCausalLM.from_pretrained(modelId, {
+        dtype,
+        device,
+        model_file_name: 'model_hybrid',
+        use_external_data_format: false,
+        session_options: {
+          externalData: [
+            { path: `model_${dtype}.onnx_data`, data: `onnx/model_${dtype}.onnx_data` },
+          ],
+        },
+        ...(progress_callback ? { progress_callback } : {}),
+      });
+      return { model, modelVariant: 'hybrid' };
+    } catch (err) {
+      console.warn?.(
+        `[satsuki] Hybrid model_hybrid_${dtype}.onnx load failed (${err?.message ?? err}); falling back to standard model_${dtype}.onnx.`,
+      );
+    }
+  }
+  const model = await AutoModelForCausalLM.from_pretrained(modelId, {
+    dtype,
+    device,
+    ...(progress_callback ? { progress_callback } : {}),
+  });
+  return { model, modelVariant: 'standard' };
+}

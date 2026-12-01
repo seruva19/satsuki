@@ -1,6 +1,6 @@
 import { AutoModelForCausalLM, AutoTokenizer, Tensor, env } from '@huggingface/transformers';
 import { createFastWebGpuDecoder } from './fast-decoder.js';
-import { resolveForcedPrefixIds } from './runtime-helpers.js';
+import { loadShowcaseWebGpuModel, resolveForcedPrefixIds } from './runtime-helpers.js';
 
 env.allowRemoteModels = false;
 env.allowLocalModels = true;
@@ -51,10 +51,11 @@ self.onmessage = async (event) => {
       const tokenizerLoadMs = +(performance.now() - tTok0).toFixed(2);
 
       const tMod0 = performance.now();
-      model = await AutoModelForCausalLM.from_pretrained(modelId, {
-        dtype: 'q4f16',
-        device: 'webgpu',
+      const loaded = await loadShowcaseWebGpuModel(AutoModelForCausalLM, modelId, {
+        preferHybrid: payload?.preferHybrid !== false,
       });
+      model = loaded.model;
+      const modelVariant = loaded.modelVariant;
       const modelLoadMs = +(performance.now() - tMod0).toFixed(2);
       forcedPrefixIds = resolveForcedPrefixIds(tokenizer);
       const eosRaw = model.generation_config?.eos_token_id ?? [151645, 151643];
@@ -80,6 +81,7 @@ self.onmessage = async (event) => {
         type: 'loaded',
         payload: {
           modelId,
+          modelVariant,
           gpuInfo,
           tokenizerLoadMs,
           modelLoadMs,
