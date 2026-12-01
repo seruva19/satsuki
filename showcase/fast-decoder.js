@@ -1,0 +1,602 @@
+import {
+  IncrementalDslTracker,
+  SATSUKI_PREFIX_TEXT,
+  finalizeDslText,
+} from './runtime-helpers.js';
+
+/**
+ * Zero-allocation greedy argmax directly over logits buffer, skipping EOS IDs.
+ * Supports Uint16Array IEEE-754 float16 bit representation (exact -0/+0 parity)
+ * as well as Float16Array / Float32Array.
+ */
+export function argmaxFp16ExcludingEos(data, eosSet) {
+  const len = data.length;
+  let bestIdx = -1;
+
+  if (data instanceof Uint16Array) {
+    let bestKey = -Infinity;
+    for (let i = 0; i < len; i += 1) {
+      if (eosSet && eosSet.has(i)) continue;
+      const u = data[i];
+      const abs = u & 0x7fff;
+      if (abs > 0x7c00) continue; // skip NaN
+      const key = abs === 0 ? 0 : (u & 0x8000 ? -abs : u);
+      if (key > bestKey) {
+        bestKey = key;
+        bestIdx = i;
+      }
+    }
+  } else {
+    let bestVal = -Infinity;
+    for (let i = 0; i < len; i += 1) {
+      if (eosSet && eosSet.has(i)) continue;
+      const v = data[i];
+      if (Number.isNaN(v)) continue;
+      if (v > bestVal) {
+        bestVal = v;
+        bestIdx = i;
+      }
+    }
+  }
+
+  if (bestIdx >= 0) return bestIdx;
+  for (let i = 0; i < len; i += 1) {
+    if (!eosSet || !eosSet.has(i)) return i;
+  }
+  return 0;
+}
+
+/**
+ * Returns true iff `prefixIds` is a strict non-empty token-for-token prefix of `fullIds`.
+ */
+export function isExactTokenPrefix(fullIds, prefixIds) {
+  if (!prefixIds || prefixIds.length === 0 || prefixIds.length >= fullIds.length) {
+    return false;
+  }
+  for (let i = 0; i < prefixIds.length; i += 1) {
+    if (fullIds[i] !== prefixIds[i]) return false;
+  }
+  return true;
+}
+
+function findMatchedPrefix(tokenizer, fullText, marker, includeMarker, fullPromptIds) {
+  if (!marker) return null;
+  const idx = fullText.indexOf(marker);
+  if (idx <= 0) return null;
+  const endPos = includeMarker ? idx + marker.length : idx;
+  const sliceStr = fullText.slice(0, endPos);
+  if (!sliceStr) return null;
+  const encoded = Array.from(
+    tokenizer.encode(sliceStr, { add_special_tokens: false }),
+    Number,
+  );
+  if (isExactTokenPrefix(fullPromptIds, encoded)) {
+    return encoded;
+  }
+  if (encoded.length > 1) {
+    const trimmed = encoded.slice(0, -1);
+    if (isExactTokenPrefix(fullPromptIds, trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+/**
+ * Extracts token-verified system and context prefix IDs from formatted chat messages.
+ */
+export function extractContextPrefixIds(tokenizer, messages, fullPromptIds) {
+  let fullText = null;
+  try {
+    fullText = tokenizer.apply_chat_template(messages, {
+      add_generation_prompt: true,
+      enable_thinking: false,
+      tokenize: false,
+    });
+  } catch {
+    return { systemPrefixIds: null, contextPrefixIds: null };
+  }
+  if (typeof fullText !== 'string') {
+    return { systemPrefixIds: null, contextPrefixIds: null };
+  }
+
+  const systemPrefixIds = findMatchedPrefix(tokenizer, fullText, '<|im_end|>\n', true, fullPromptIds);
+  const userContent = messages?.[1]?.content;
+  const reqOffset = typeof userContent === 'string' ? userContent.indexOf('\nRequest:') : -1;
+  const contextPart = typeof userContent === 'string'
+    ? (reqOffset > 0 ? userContent.slice(0, reqOffset) : userContent)
+    : '';
+  const hasSceneContext = /"scene"\s*:/.test(contextPart);
+  const contextPrefixIds = hasSceneContext
+    ? findMatchedPrefix(tokenizer, fullText, '\nRequest:', false, fullPromptIds)
+    : null;
+  return { systemPrefixIds, contextPrefixIds };
+}
+
+function percentile(values, p) {
+  if (!values.length) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const idx = Math.min(sorted.length - 1, Math.max(0, Math.ceil((p / 100) * sorted.length) - 1));
+  return sorted[idx];
+}
+
+function discoverKvLayout(session, modelConfig) {
+  let maxLayer = -1;
+  let kvHeads = modelConfig?.num_key_value_heads ?? 8;
+  let headDim = modelConfig?.head_dim ?? 128;
+
+  for (const name of session.inputNames ?? []) {
+    const m = /^past_key_values\.(\d+)\.key$/.exec(name);
+    if (m) {
+      const idx = Number(m[1]);
+      if (idx > maxLayer) maxLayer = idx;
+    }
+  }
+  const metaList = Array.isArray(session.inputMetadata)
+    ? session.inputMetadata
+    : Object.values(session.inputMetadata ?? {});
+  for (const meta of metaList) {
+    if (meta?.name === 'past_key_values.0.key') {
+      const shape = meta.shape ?? meta.dimensions;
+      if (Array.isArray(shape) && shape.length === 4) {
+        if (typeof shape[1] === 'number' && shape[1] > 0) kvHeads = shape[1];
+        if (typeof shape[3] === 'number' && shape[3] > 0) headDim = shape[3];
+      }
+      break;
+    }
+  }
+  const numLayers = maxLayer >= 0 ? maxLayer + 1 : (modelConfig?.num_hidden_layers ?? 28);
+  return { numLayers, kvHeads, headDim };
+}
+
+/**
+ * Direct ORT WebGPU decode loop with zero-copy FP16 argmax / GPU ArgMax support
+ * and immutable-prefix KV-cache slots (`systemCache`, `sceneCache`).
+ */
+export function createFastWebGpuDecoder({
+  model,
+  tokenizer,
+  TensorCtor,
+  eosIds = [151645, 151643],
+  forcedPrefixIds = null,
+  maxCachedSceneTokens = 1536,
+} = {}) {
+  const session = model.sessions?.model;
+  if (!session) {
+    throw new Error('Model session "model" is unavailable');
+  }
+
+  const inputNameSet = new Set(session.inputNames ?? []);
+  const outputNameSet = new Set(session.outputNames ?? []);
+  const hasGpuArgMax = outputNameSet.has('next_token_id');
+  const hasNumLogitsToKeep = inputNameSet.has('num_logits_to_keep');
+  const hasPositionIds = inputNameSet.has('position_ids');
+  const hasUseCacheBranch = inputNameSet.has('use_cache_branch');
+
+  const { numLayers, kvHeads, headDim } = discoverKvLayout(session, model.config);
+  const eosSet = new Set(Array.isArray(eosIds) ? eosIds.map(Number) : [Number(eosIds)]);
+
+  const sampleWrapper = new TensorCtor('int64', new BigInt64Array(1), [1, 1]);
+  const OrtTensor = sampleWrapper.ort_tensor.constructor;
+
+  const kvInputNames = [];
+  const kvOutputNames = [];
+  const emptyKv = Object.create(null);
+  for (let i = 0; i < numLayers; i += 1) {
+    const kIn = `past_key_values.${i}.key`;
+    const vIn = `past_key_values.${i}.value`;
+    kvInputNames.push([kIn, `present.${i}.key`], [vIn, `present.${i}.value`]);
+    kvOutputNames.push(`present.${i}.key`, `present.${i}.value`);
+    emptyKv[kIn] = new OrtTensor('float16', new Uint16Array(0), [1, kvHeads, 0, headDim]);
+    emptyKv[vIn] = new OrtTensor('float16', new Uint16Array(0), [1, kvHeads, 0, headDim]);
+  }
+  const kvOutSet = new Set(kvOutputNames);
+
+  const falseBoolTensor = hasUseCacheBranch ? new OrtTensor('bool', new Uint8Array([0]), [1]) : null;
+  const trueBoolTensor = hasUseCacheBranch ? new OrtTensor('bool', new Uint8Array([1]), [1]) : null;
+  const keepOneTensor = hasNumLogitsToKeep ? new OrtTensor('int64', new BigInt64Array([1n]), []) : null;
+
+  let systemCache = null;
+  let sceneCache = null;
+
+  function getProtectedSet() {
+    const protectedSet = new Set();
+    if (systemCache?.kv) {
+      for (const t of Object.values(systemCache.kv)) protectedSet.add(t);
+    }
+    if (sceneCache?.kv) {
+      for (const t of Object.values(sceneCache.kv)) protectedSet.add(t);
+    }
+    return protectedSet;
+  }
+
+  function disposeTensor(t) {
+    if (t && t.location === 'gpu-buffer' && typeof t.dispose === 'function') {
+      t.dispose();
+    }
+  }
+
+  function disposeTransientKv(kvMap, protectedSet) {
+    if (!kvMap) return;
+    for (const t of Object.values(kvMap)) {
+      if (!protectedSet || !protectedSet.has(t)) {
+        disposeTensor(t);
+      }
+    }
+  }
+
+  function disposeCacheSlot(slot) {
+    if (!slot?.kv) return;
+    for (const t of Object.values(slot.kv)) {
+      disposeTensor(t);
+    }
+  }
+
+  function extractPresentAsPast(outputs) {
+    const nextKv = Object.create(null);
+    for (let i = 0; i < kvInputNames.length; i += 1) {
+      const [pastName, presentName] = kvInputNames[i];
+      nextKv[pastName] = outputs[presentName];
+    }
+    return nextKv;
+  }
+
+  function disposeNonKvOutputs(outputs) {
+    for (const [k, t] of Object.entries(outputs)) {
+      if (!kvOutSet.has(k)) {
+        disposeTensor(t);
+      }
+    }
+  }
+
+  function buildFeeds(tokenIdsArr, totalSeqLen, pastKv, pastSeqLen) {
+    const seqLen = tokenIdsArr.length;
+    const idsBuf = new BigInt64Array(seqLen);
+    for (let i = 0; i < seqLen; i += 1) idsBuf[i] = BigInt(tokenIdsArr[i]);
+    const maskBuf = new BigInt64Array(totalSeqLen).fill(1n);
+
+    const feeds = {
+      input_ids: new OrtTensor('int64', idsBuf, [1, seqLen]),
+      attention_mask: new OrtTensor('int64', maskBuf, [1, totalSeqLen]),
+    };
+    if (hasPositionIds) {
+      const posBuf = new BigInt64Array(seqLen);
+      for (let i = 0; i < seqLen; i += 1) posBuf[i] = BigInt(pastSeqLen + i);
+      feeds.position_ids = new OrtTensor('int64', posBuf, [1, seqLen]);
+    }
+    if (hasNumLogitsToKeep) feeds.num_logits_to_keep = keepOneTensor;
+    if (hasUseCacheBranch) feeds.use_cache_branch = pastSeqLen > 0 ? trueBoolTensor : falseBoolTensor;
+
+    const srcKv = pastKv ?? emptyKv;
+    for (let i = 0; i < kvInputNames.length; i += 1) {
+      const pastName = kvInputNames[i][0];
+      feeds[pastName] = srcKv[pastName];
+    }
+    return feeds;
+  }
+
+  async function selectTokenFromOutputs(outputs) {
+    if (hasGpuArgMax) {
+      const tokTensor = outputs.next_token_id;
+      const data = tokTensor.location === 'gpu-buffer' ? await tokTensor.getData() : tokTensor.data;
+      return Number(data[0]);
+    }
+    const logits = outputs.logits;
+    const data = logits.location === 'gpu-buffer' ? await logits.getData() : logits.data;
+    const vocab = logits.dims.at(-1);
+    const seqOut = logits.dims.length >= 2 ? logits.dims.at(-2) : 1;
+    const view = seqOut > 1 ? data.subarray((seqOut - 1) * vocab, seqOut * vocab) : data;
+    return argmaxFp16ExcludingEos(view, eosSet);
+  }
+
+  async function warmup() {
+    const t0 = performance.now();
+    const warmTokens = forcedPrefixIds?.length ? forcedPrefixIds : [151644, 8948, 198];
+    let curKv = null;
+    try {
+      const feeds0 = buildFeeds(warmTokens, warmTokens.length, null, 0);
+      const out0 = await session.run(feeds0);
+      const nextTok = await selectTokenFromOutputs(out0);
+      curKv = extractPresentAsPast(out0);
+      disposeNonKvOutputs(out0);
+
+      const feeds1 = buildFeeds([nextTok], warmTokens.length + 1, curKv, warmTokens.length);
+      const out1 = await session.run(feeds1);
+      await selectTokenFromOutputs(out1);
+      disposeTransientKv(curKv, getProtectedSet());
+      curKv = extractPresentAsPast(out1);
+      disposeNonKvOutputs(out1);
+    } finally {
+      disposeTransientKv(curKv, getProtectedSet());
+    }
+    return +(performance.now() - t0).toFixed(2);
+  }
+
+  async function generate({
+    messages,
+    maxNewTokens = 256,
+    forcedPrefix = true,
+    useKvCache = true,
+    onLine = null,
+    onToken = null,
+    abortSignal = null,
+  } = {}) {
+    const t0 = performance.now();
+    const chatInputs = tokenizer.apply_chat_template(messages, {
+      add_generation_prompt: true,
+      enable_thinking: false,
+      tokenize: true,
+      return_dict: true,
+      return_tensors: 'pt',
+    });
+    const tokenizeMs = +(performance.now() - t0).toFixed(2);
+
+    if (abortSignal?.aborted) {
+      return { aborted: true };
+    }
+
+    const rawPromptIds = Array.from(chatInputs.input_ids.data, Number);
+    const useForcedPrefix = Boolean(forcedPrefix && forcedPrefixIds?.length);
+    const promptIds = useForcedPrefix ? [...rawPromptIds, ...forcedPrefixIds] : rawPromptIds;
+    const effectiveMaxNewTokens = useForcedPrefix
+      ? Math.max(1, maxNewTokens - forcedPrefixIds.length)
+      : maxNewTokens;
+
+    let matchedSlot = 'none';
+    let matchedLen = 0;
+    let matchedKv = null;
+
+    let forwardTotalMs = 0;
+    let argmaxTotalMs = 0;
+    let trackerTotalMs = 0;
+    let curKv = null;
+
+    try {
+      if (useKvCache) {
+        if (sceneCache && isExactTokenPrefix(promptIds, sceneCache.tokenIds)) {
+          matchedSlot = 'scene';
+          matchedLen = sceneCache.seqLen;
+          matchedKv = sceneCache.kv;
+        } else if (systemCache && isExactTokenPrefix(promptIds, systemCache.tokenIds)) {
+          matchedSlot = 'system';
+          matchedLen = systemCache.seqLen;
+          matchedKv = systemCache.kv;
+        }
+
+        if (!systemCache || matchedSlot === 'none') {
+          const { systemPrefixIds, contextPrefixIds } = extractContextPrefixIds(
+            tokenizer,
+            messages,
+            promptIds,
+          );
+
+          if (!systemCache && systemPrefixIds && systemPrefixIds.length >= 32) {
+            if (abortSignal?.aborted) return { aborted: true };
+            const tf0 = performance.now();
+            const sysFeeds = buildFeeds(systemPrefixIds, systemPrefixIds.length, null, 0);
+            const sysOut = await session.run(sysFeeds);
+            forwardTotalMs += performance.now() - tf0;
+            const sysKv = extractPresentAsPast(sysOut);
+            disposeNonKvOutputs(sysOut);
+            systemCache = { tokenIds: systemPrefixIds, kv: sysKv, seqLen: systemPrefixIds.length };
+            if (isExactTokenPrefix(promptIds, systemCache.tokenIds)) {
+              matchedSlot = 'system';
+              matchedLen = systemCache.seqLen;
+              matchedKv = systemCache.kv;
+            }
+          }
+
+          if (
+            contextPrefixIds &&
+            contextPrefixIds.length >= (systemCache?.seqLen ?? 0) + 32 &&
+            contextPrefixIds.length <= maxCachedSceneTokens &&
+            !(sceneCache && isExactTokenPrefix(promptIds, sceneCache.tokenIds))
+          ) {
+            if (abortSignal?.aborted) return { aborted: true };
+            const baseKv = (systemCache && isExactTokenPrefix(contextPrefixIds, systemCache.tokenIds))
+              ? systemCache.kv
+              : null;
+            const baseLen = baseKv ? systemCache.seqLen : 0;
+            const ctxDelta = contextPrefixIds.slice(baseLen);
+            const tf0 = performance.now();
+            const ctxFeeds = buildFeeds(ctxDelta, contextPrefixIds.length, baseKv, baseLen);
+            const ctxOut = await session.run(ctxFeeds);
+            forwardTotalMs += performance.now() - tf0;
+            const ctxKv = extractPresentAsPast(ctxOut);
+            disposeNonKvOutputs(ctxOut);
+            const prevScene = sceneCache;
+            sceneCache = { tokenIds: contextPrefixIds, kv: ctxKv, seqLen: contextPrefixIds.length };
+            disposeCacheSlot(prevScene);
+            matchedSlot = 'scene';
+            matchedLen = sceneCache.seqLen;
+            matchedKv = sceneCache.kv;
+          }
+        } else if (matchedSlot === 'system') {
+          const { contextPrefixIds } = extractContextPrefixIds(tokenizer, messages, promptIds);
+          if (
+            contextPrefixIds &&
+            contextPrefixIds.length >= matchedLen + 32 &&
+            contextPrefixIds.length <= maxCachedSceneTokens
+          ) {
+            if (abortSignal?.aborted) return { aborted: true };
+            const ctxDelta = contextPrefixIds.slice(matchedLen);
+            const tf0 = performance.now();
+            const ctxFeeds = buildFeeds(ctxDelta, contextPrefixIds.length, matchedKv, matchedLen);
+            const ctxOut = await session.run(ctxFeeds);
+            forwardTotalMs += performance.now() - tf0;
+            const ctxKv = extractPresentAsPast(ctxOut);
+            disposeNonKvOutputs(ctxOut);
+            const prevScene = sceneCache;
+            sceneCache = { tokenIds: contextPrefixIds, kv: ctxKv, seqLen: contextPrefixIds.length };
+            disposeCacheSlot(prevScene);
+            matchedSlot = 'scene';
+            matchedLen = sceneCache.seqLen;
+            matchedKv = sceneCache.kv;
+          }
+        }
+      }
+
+      if (abortSignal?.aborted) {
+        return { aborted: true };
+      }
+
+      let firstLineMs = null;
+      const tracker = new IncrementalDslTracker({
+        tokenizer,
+        eosIds,
+        initialText: useForcedPrefix ? SATSUKI_PREFIX_TEXT : '',
+        onLine: (line, linesCount, textSoFar) => {
+          const elapsedMs = +(performance.now() - t0).toFixed(2);
+          if (firstLineMs === null) firstLineMs = elapsedMs;
+          onLine?.(line, linesCount, textSoFar, elapsedMs);
+        },
+      });
+
+      const decodeStepIds = [];
+      const tokenTimes = [];
+      const prefillDelta = promptIds.slice(matchedLen);
+
+      // Suffix prefill step
+      const tfPrefill0 = performance.now();
+      const prefillFeeds = buildFeeds(prefillDelta, promptIds.length, matchedKv, matchedLen);
+      const prefillOut = await session.run(prefillFeeds);
+      forwardTotalMs += performance.now() - tfPrefill0;
+
+      const ta0 = performance.now();
+      let nextToken = await selectTokenFromOutputs(prefillOut);
+      argmaxTotalMs += performance.now() - ta0;
+
+      curKv = extractPresentAsPast(prefillOut);
+      disposeNonKvOutputs(prefillOut);
+
+      const tFirstTok = performance.now();
+      tokenTimes.push(tFirstTok);
+      decodeStepIds.push(nextToken);
+      onToken?.(nextToken);
+
+      const tt0 = performance.now();
+      tracker.pushToken(nextToken);
+      trackerTotalMs += performance.now() - tt0;
+
+      // Pre-allocated buffers for the tight decode loop
+      const singleTokenBuf = new BigInt64Array(1);
+      const maxTotalLen = promptIds.length + effectiveMaxNewTokens;
+      const fullMaskBuf = new BigInt64Array(maxTotalLen).fill(1n);
+      const posBuf = hasPositionIds ? new BigInt64Array(1) : null;
+
+      let totalLen = promptIds.length;
+      while (
+        !tracker.stoppedReason &&
+        !abortSignal?.aborted &&
+        decodeStepIds.length < effectiveMaxNewTokens
+      ) {
+        singleTokenBuf[0] = BigInt(nextToken);
+        const stepFeeds = {
+          input_ids: new OrtTensor('int64', singleTokenBuf, [1, 1]),
+          attention_mask: new OrtTensor('int64', fullMaskBuf.subarray(0, totalLen + 1), [1, totalLen + 1]),
+        };
+        if (hasPositionIds) {
+          posBuf[0] = BigInt(totalLen);
+          stepFeeds.position_ids = new OrtTensor('int64', posBuf, [1, 1]);
+        }
+        if (hasNumLogitsToKeep) stepFeeds.num_logits_to_keep = keepOneTensor;
+        if (hasUseCacheBranch) stepFeeds.use_cache_branch = trueBoolTensor;
+        for (let i = 0; i < kvInputNames.length; i += 1) {
+          const pastName = kvInputNames[i][0];
+          stepFeeds[pastName] = curKv[pastName];
+        }
+
+        const tf0 = performance.now();
+        const stepOut = await session.run(stepFeeds);
+        forwardTotalMs += performance.now() - tf0;
+
+        disposeTransientKv(curKv, getProtectedSet());
+        curKv = extractPresentAsPast(stepOut);
+
+        const ts0 = performance.now();
+        nextToken = await selectTokenFromOutputs(stepOut);
+        argmaxTotalMs += performance.now() - ts0;
+        disposeNonKvOutputs(stepOut);
+
+        totalLen += 1;
+        tokenTimes.push(performance.now());
+        decodeStepIds.push(nextToken);
+        onToken?.(nextToken);
+
+        const tk0 = performance.now();
+        tracker.pushToken(nextToken);
+        trackerTotalMs += performance.now() - tk0;
+      }
+
+      if (abortSignal?.aborted) {
+        return { aborted: true };
+      }
+
+      const tEnd = performance.now();
+      const fullTokenIds = useForcedPrefix
+        ? [...forcedPrefixIds, ...decodeStepIds]
+        : decodeStepIds;
+      const rawDecoded = tokenizer.decode(fullTokenIds, { skip_special_tokens: true });
+      const text = finalizeDslText(rawDecoded);
+
+      const totalGenMs = +(tEnd - t0).toFixed(2);
+      const ttftMs = tokenTimes.length ? +(tokenTimes[0] - t0).toFixed(2) : totalGenMs;
+      const decodeMs = tokenTimes.length > 1 ? +(tokenTimes.at(-1) - tokenTimes[0]).toFixed(2) : 0;
+      const interTokenDeltas = [];
+      for (let i = 1; i < tokenTimes.length; i += 1) {
+        interTokenDeltas.push(tokenTimes[i] - tokenTimes[i - 1]);
+      }
+      const decodeSteps = decodeStepIds.length;
+      const tokens = fullTokenIds.length;
+      const decodeTps = decodeMs > 0 && decodeSteps > 1
+        ? +(((decodeSteps - 1) / decodeMs) * 1000).toFixed(2)
+        : 0;
+      const overallTps = totalGenMs > 0 ? +((tokens / totalGenMs) * 1000).toFixed(2) : 0;
+
+      return {
+        aborted: false,
+        text,
+        tokens,
+        decodeSteps,
+        promptTokens: promptIds.length,
+        tokenizeMs,
+        ttftMs,
+        decodeMs,
+        totalGenMs,
+        decodeTps,
+        overallTps,
+        interTokenP50Ms: +percentile(interTokenDeltas, 50).toFixed(2),
+        interTokenP95Ms: +percentile(interTokenDeltas, 95).toFixed(2),
+        firstLineMs: firstLineMs ?? totalGenMs,
+        kvCacheHitLen: matchedLen,
+        kvCacheSlot: matchedSlot,
+        forwardTotalMs: +forwardTotalMs.toFixed(2),
+        argmaxTotalMs: +argmaxTotalMs.toFixed(2),
+        trackerTotalMs: +trackerTotalMs.toFixed(2),
+        hasGpuArgMax,
+        generatedTokenIds: fullTokenIds,
+      };
+    } finally {
+      disposeTransientKv(curKv, getProtectedSet());
+    }
+  }
+
+  function clearKvCache() {
+    disposeCacheSlot(systemCache);
+    disposeCacheSlot(sceneCache);
+    systemCache = null;
+    sceneCache = null;
+  }
+
+  return {
+    warmup,
+    generate,
+    clearKvCache,
+    dispose: clearKvCache,
+    getCacheStats: () => ({
+      systemSeqLen: systemCache?.seqLen ?? 0,
+      sceneSeqLen: sceneCache?.seqLen ?? 0,
+      hasGpuArgMax,
+    }),
+  };
+}

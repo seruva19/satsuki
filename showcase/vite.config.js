@@ -37,10 +37,17 @@ function serveShowcaseModel() {
           const info = await stat(filePath);
           if (!info.isFile()) return next();
           const ext = extname(filePath);
-          res.statusCode = 200;
+          const etag = `"${info.size}-${Math.trunc(info.mtimeMs)}"`;
           res.setHeader('Content-Type', MIME[ext] ?? 'application/octet-stream');
+          res.setHeader('ETag', etag);
+          res.setHeader('Cache-Control', 'public, max-age=86400');
+          if (req.headers['if-none-match'] === etag) {
+            res.statusCode = 304;
+            res.end();
+            return;
+          }
+          res.statusCode = 200;
           res.setHeader('Content-Length', info.size);
-          res.setHeader('Cache-Control', 'no-store');
           if (req.method === 'HEAD') {
             res.end();
           } else {

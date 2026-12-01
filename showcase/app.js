@@ -186,6 +186,8 @@ let debounceTimer = null;
 let queuedRun = null;
 let toastTimer = null;
 let lastSubmittedKey = '';
+let activeGenId = null;
+let previewUi = null;
 const pending = new Map();
 
 const worker = new Worker(new URL('./worker.js', import.meta.url), { type: 'module' });
@@ -204,16 +206,31 @@ worker.onmessage = (event) => {
   }
   const entry = pending.get(id);
   if (!entry) return;
+  if (type === 'chunk') {
+    entry.onChunk?.(payload);
+    return;
+  }
   pending.delete(id);
-  if (type === 'error') entry.reject(new Error(payload.message));
+  if (type === 'aborted') entry.resolve({ aborted: true, ...payload });
+  else if (type === 'error') entry.reject(new Error(payload.message));
   else entry.resolve(payload);
 };
 
-function callWorker(type, payload) {
+function callWorker(type, payload, { onChunk, onStart } = {}) {
   const id = ++reqSeq;
+  onStart?.(id);
   return new Promise((resolve, reject) => {
-    pending.set(id, { resolve, reject });
+    pending.set(id, { resolve, reject, onChunk });
     worker.postMessage({ id, type, payload });
+  });
+}
+
+function abortActiveGeneration(reason = 'superseded') {
+  if (activeGenId === null) return;
+  worker.postMessage({
+    id: ++reqSeq,
+    type: 'abort',
+    payload: { requestId: activeGenId, reason },
   });
 }
 
@@ -447,7 +464,9 @@ $('reset-btn').addEventListener('click', () => {
   debounceTimer = null;
   queuedRun = null;
   lastSubmittedKey = '';
+  abortActiveGeneration('reset');
   currentSpec = null;
+  clearPreview();
   $('canvas').innerHTML = '';
   $('canvas').hidden = true;
   $('dsl-out').textContent = '—';
@@ -471,6 +490,51 @@ $('prompt-input').addEventListener('keydown', (e) => {
   }
 });
 
+function clearPreview() {
+  const previewEl = $('canvas-preview');
+  if (previewEl) {
+    previewEl.hidden = true;
+    previewEl.innerHTML = '';
+  }
+  if (currentSpec) $('canvas').hidden = false;
+}
+
+function renderStreamingPreview(textSoFar, stateSnapshot) {
+  const previewEl = $('canvas-preview');
+  if (!previewEl) return;
+  const trimmed = textSoFar.trim();
+  if (!trimmed.startsWith('satsuki-compact-plan/1 create ')) return;
+  const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
+  if (lines.length < 2) return;
+  const previewSource = `${lines.join('\n')}\nend`;
+  try {
+    const previewActions = Object.fromEntries(actionNames.map((a) => [a, () => {}]));
+    const previewCtx = { state: structuredClone(stateSnapshot), data: {}, actions: previewActions };
+    const capabilities = buildCapabilitySnapshot({ ...previewCtx, catalog: defaultCatalog });
+    const codec = createLineCodec({
+      capabilities,
+      recipes: defaultPlanRecipes,
+      qualification: SATSUKI_QUALIFICATION,
+    });
+    const compiled = codec.compile(previewSource, previewCtx);
+    if (!compiled?.transaction) return;
+    if (!previewUi) {
+      previewUi = createSatsukiUi({
+        target: previewEl,
+        state: structuredClone(stateSnapshot),
+        actions: previewActions,
+      });
+    } else {
+      previewUi.setState(structuredClone(stateSnapshot));
+    }
+    previewUi.commitPrepared(compiled.transaction, previewUi.getRevisions());
+    $('canvas').hidden = true;
+    previewEl.hidden = false;
+  } catch {
+    // Ignore incomplete/uncompilable partial chunks during streaming
+  }
+}
+
 function scheduleRun({ request, mode, delayMs = 0, force = false }) {
   if (!ready) return;
   const trimmed = request.trim();
@@ -483,6 +547,7 @@ function scheduleRun({ request, mode, delayMs = 0, force = false }) {
 
   if (busy) {
     queuedRun = { request: trimmed, mode };
+    abortActiveGeneration('superseded');
     setPill('busy', 'Rendering (next queued)…');
     return;
   }
@@ -524,7 +589,27 @@ async function executeRun({ request, mode }) {
       actions: actionNames,
       ...(mode === 'edit' ? { currentSpec } : {}),
     });
-    const { text, tokens, ms } = await callWorker('generate', { messages, maxNewTokens: 256 });
+    let lastPreviewLines = 0;
+    const gen = await callWorker(
+      'generate',
+      { messages, maxNewTokens: 256 },
+      {
+        onStart: (id) => { activeGenId = id; },
+        onChunk: (chunk) => {
+          $('dsl-out').textContent = chunk.textSoFar;
+          if (mode === 'create' && chunk.linesCount !== lastPreviewLines) {
+            lastPreviewLines = chunk.linesCount;
+            renderStreamingPreview(chunk.textSoFar, state);
+          }
+        },
+      },
+    );
+    activeGenId = null;
+    if (gen?.aborted) {
+      clearPreview();
+      return;
+    }
+    const { text, tokens, ms } = gen;
     const normalizedText = text
       .split(/\r?\n/)
       .filter((line) => line.trim().length > 0)
@@ -545,6 +630,7 @@ async function executeRun({ request, mode }) {
       qualification: SATSUKI_QUALIFICATION,
     });
     if (normalizedText.trim() === 'satsuki-compact-plan/1 unsupported') {
+      clearPreview();
       updateMetrics({ ms, tokens, compileMs: performance.now() - c0 });
       showBanner('Unsupported request: this capability is not available in the current UI catalog.');
       setPill('ready', 'Ready');
@@ -556,14 +642,17 @@ async function executeRun({ request, mode }) {
     const compileMs = performance.now() - c0;
 
     if (parsed.outcome === 'unsupported') {
+      clearPreview();
       updateMetrics({ ms, tokens, compileMs });
       showBanner(`Unsupported request: ${parsed.reason}`);
     } else if (parsed.outcome === 'ambiguous') {
+      clearPreview();
       updateMetrics({ ms, tokens, compileMs });
       showBanner(`Clarification needed: ${parsed.question} (${parsed.candidates.join(', ')})`);
     } else {
       currentSpec = compiled.transaction.spec;
       renderCount += 1;
+      clearPreview();
       ui.commitPrepared(compiled.transaction, ui.getRevisions());
       canvasEl.hidden = false;
       void canvasEl.offsetWidth;
@@ -573,12 +662,15 @@ async function executeRun({ request, mode }) {
     }
     setPill('ready', 'Ready');
   } catch (err) {
+    clearPreview();
     setPill('ready', 'Ready');
     const hint = viewMode === 'present'
       ? ` (${err.message}). Try adding labels/bindings/actions, or switch to Inspect to see the raw DSL.`
       : `: ${err.message}`;
     showBanner(`Could not compile UI${hint}`, true);
   } finally {
+    activeGenId = null;
+    clearPreview();
     canvasEl.classList.remove('is-updating');
     busy = false;
     syncControls();

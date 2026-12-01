@@ -1,42 +1,34 @@
-import { AutoModelForCausalLM, AutoTokenizer, LogitsProcessor, LogitsProcessorList, env } from '@huggingface/transformers';
+import { AutoModelForCausalLM, AutoTokenizer, Tensor, env } from '@huggingface/transformers';
+import { createFastWebGpuDecoder } from './fast-decoder.js';
+import { createSingleFlightController, resolveForcedPrefixIds } from './runtime-helpers.js';
 
 env.allowRemoteModels = false;
 env.allowLocalModels = true;
-env.useBrowserCache = false;
+env.useBrowserCache = typeof caches !== 'undefined';
 env.localModelPath = '/models/';
 
 let tokenizer = null;
 let model = null;
+let forcedPrefixIds = null;
+let fastDecoder = null;
 
-class RequireEndBeforeEosProcessor extends LogitsProcessor {
-  constructor(tok, promptLen, eosIds) {
-    super();
-    this.tok = tok;
-    this.promptLen = promptLen;
-    this.eosIds = eosIds;
-  }
-  _call(inputIds, logits) {
-    const seq = inputIds[0];
-    const generated = seq.slice(this.promptLen);
-    const text = generated.length ? this.tok.decode(generated, { skip_special_tokens: true }) : '';
-    const hasEnd = /(?:^|\n)end\s*$/.test(text);
-    const hasUnsupportedReason = /^satsuki-compact-plan\/1 unsupported\nreason "[^"\n]+"\s*$/.test(text);
-    const scores = logits.data;
-    if (hasEnd || hasUnsupportedReason) {
-      scores.fill(-Infinity);
-      scores[this.eosIds[0]] = 0;
-    } else {
-      for (const id of this.eosIds) {
-        if (id >= 0 && id < scores.length) scores[id] = -Infinity;
-      }
-    }
-    return logits;
-  }
-}
+const singleFlight = createSingleFlightController();
 
 self.onmessage = async (event) => {
   const { id, type, payload } = event.data;
   try {
+    if (type === 'abort') {
+      const ok = singleFlight.abort(payload?.requestId ?? null, payload?.reason ?? 'aborted');
+      self.postMessage({ id, type: 'abort_ack', payload: { ok } });
+      return;
+    }
+
+    if (type === 'clearKvCache') {
+      fastDecoder?.clearKvCache();
+      self.postMessage({ id, type: 'cleared_kv', payload: { ok: true } });
+      return;
+    }
+
     if (type === 'load') {
       if (!navigator.gpu) {
         throw new Error('WebGPU API is unavailable in this browser. Open in Chrome/Edge 121+ with WebGPU enabled.');
@@ -67,40 +59,78 @@ self.onmessage = async (event) => {
         device: 'webgpu',
         progress_callback,
       });
-      self.postMessage({ id, type: 'loaded', payload: { modelId, gpuInfo } });
+      forcedPrefixIds = resolveForcedPrefixIds(tokenizer);
+      const eosRaw = model.generation_config?.eos_token_id ?? [151645, 151643];
+      const eosIds = Array.isArray(eosRaw) ? eosRaw : [eosRaw];
+
+      fastDecoder?.dispose();
+      fastDecoder = createFastWebGpuDecoder({
+        model,
+        tokenizer,
+        TensorCtor: Tensor,
+        eosIds,
+        forcedPrefixIds,
+      });
+
+      let warmupMs = 0;
+      if (payload?.warmup !== false) {
+        warmupMs = await fastDecoder.warmup();
+      }
+
+      self.postMessage({ id, type: 'loaded', payload: { modelId, gpuInfo, warmupMs } });
       return;
     }
 
     if (type === 'generate') {
-      if (!model || !tokenizer) throw new Error('Model is not loaded');
-      const { messages, maxNewTokens = 256 } = payload;
-      const t0 = performance.now();
-      const inputs = tokenizer.apply_chat_template(messages, {
-        add_generation_prompt: true,
-        enable_thinking: false,
-        tokenize: true,
-        return_dict: true,
-        return_tensors: 'pt',
+      if (!fastDecoder || !tokenizer) throw new Error('Model is not loaded');
+      const { messages, maxNewTokens = 256, forcedPrefix = true, useKvCache = true } = payload;
+      const job = singleFlight.begin(id);
+      const res = await job.run(async (entry) => {
+        const abortSignal = { aborted: entry.aborted };
+        entry.onAbort = () => {
+          abortSignal.aborted = true;
+        };
+        if (abortSignal.aborted) {
+          return { aborted: true, reason: entry.reason ?? 'aborted' };
+        }
+
+        const out = await fastDecoder.generate({
+          messages,
+          maxNewTokens,
+          forcedPrefix,
+          useKvCache,
+          abortSignal,
+          onLine: (line, linesCount, textSoFar, elapsedMs) => {
+            if (!entry.aborted) {
+              self.postMessage({ id, type: 'chunk', payload: { line, linesCount, textSoFar, elapsedMs } });
+            }
+          },
+        });
+
+        if (out.aborted || entry.aborted) {
+          return { aborted: true, reason: entry.reason ?? 'aborted' };
+        }
+
+        return {
+          aborted: false,
+          payload: {
+            text: out.text,
+            tokens: out.tokens,
+            decodeSteps: out.decodeSteps,
+            ms: out.totalGenMs,
+            ttftMs: out.ttftMs,
+            firstLineMs: out.firstLineMs,
+            kvCacheHitLen: out.kvCacheHitLen,
+            kvCacheSlot: out.kvCacheSlot,
+          },
+        };
       });
-      const promptLen = inputs.input_ids.dims[1];
-      const eosRaw = model.generation_config?.eos_token_id ?? [151645, 151643];
-      const eosIds = Array.isArray(eosRaw) ? eosRaw : [eosRaw];
-      const processors = new LogitsProcessorList();
-      processors.push(new RequireEndBeforeEosProcessor(tokenizer, promptLen, eosIds));
-      const output = await model.generate({
-        ...inputs,
-        max_new_tokens: maxNewTokens,
-        do_sample: false,
-        logits_processor: processors,
-      });
-      const generatedIds = output.slice(null, [promptLen, null]);
-      let decoded = tokenizer.batch_decode(generatedIds, { skip_special_tokens: true })[0].trim();
-      if (/^satsuki-compact-plan\/1 unsupported\nreason "[^"\n]+"$/.test(decoded)) {
-        decoded += '\nend';
+
+      if (res.aborted) {
+        self.postMessage({ id, type: 'aborted', payload: { reason: res.reason ?? 'aborted' } });
+      } else {
+        self.postMessage({ id, type: 'result', payload: res.payload });
       }
-      const ms = performance.now() - t0;
-      const tokens = output.dims[1] - promptLen;
-      self.postMessage({ id, type: 'result', payload: { text: decoded, tokens, ms } });
     }
   } catch (error) {
     self.postMessage({ id, type: 'error', payload: { message: error?.message ?? String(error) } });

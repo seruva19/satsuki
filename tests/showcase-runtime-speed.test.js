@@ -1,0 +1,533 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { AutoTokenizer, Tensor, env } from '@huggingface/transformers';
+import {
+  argmaxFp16ExcludingEos,
+  createFastWebGpuDecoder,
+  extractContextPrefixIds,
+  isExactTokenPrefix,
+} from '../showcase/fast-decoder.js';
+import { buildSatsukiMessages } from '../training/data/satsuki-vocab.mjs';
+import {
+  BlockEosLogitsProcessor,
+  EXPECTED_FORCED_PREFIX_IDS,
+  IncrementalDslTracker,
+  SATSUKI_PREFIX_TEXT,
+  SatsukiStoppingCriteria,
+  appendPrefixToInputs,
+  createSingleFlightController,
+  finalizeDslText,
+  resolveForcedPrefixIds,
+} from '../showcase/runtime-helpers.js';
+
+function createMockTokenizer(vocabEntries) {
+  const idToStr = new Map(vocabEntries);
+  const strToId = new Map(vocabEntries.map(([id, s]) => [s, id]));
+  return {
+    all_special_ids: [151645, 151643],
+    encode(text) {
+      if (strToId.has(text)) return [strToId.get(text)];
+      throw new Error(`Mock encode missing: ${text}`);
+    },
+    decode(ids, { skip_special_tokens = true } = {}) {
+      const joined = ids
+        .filter((id) => !(skip_special_tokens && (id === 151645 || id === 151643)))
+        .map((id) => idToStr.get(Number(id)) ?? '')
+        .join('');
+      return joined;
+    },
+  };
+}
+
+test('IncrementalDslTracker + SatsukiStoppingCriteria handle create, edit, ambiguous, unsupported, split UTF-8, and abort', () => {
+  const vocab = [
+    [1, 'satsuki-compact-plan/1'],
+    [2, ' create column\n'],
+    [3, 'heading text="Hi'],
+    [4, ' \\"World\\""\n'],
+    [5, 'end'],
+    [6, ' edit\nset h1 {"text":"New"'],
+    [7, '}\nend'],
+    [8, 'button label="Ok"\nend'],
+    [9, ' unsupported\n'],
+    [10, 'reason "no \\"video\\" tool"'],
+    [11, ' ambiguous\nquestion "Which?"\ncandidates ["a","b"]\n'],
+    [12, 'text text="\uFFFD'], // simulates incomplete split UTF-8 byte sequence + no flush yet
+    [13, '\n\uFFFD'],          // newline followed by incomplete UTF-8 byte sequence
+    [14, '🚀"'],               // completes split sequence when combined as [13, 14] -> "\n🚀\""
+  ];
+
+  const tok = {
+    all_special_ids: [151645, 151643],
+    decode(ids) {
+      if (ids.length === 1 && ids[0] === 13) return '\n\uFFFD';
+      if (ids.length === 2 && ids[0] === 13 && ids[1] === 14) return '\n🚀"';
+      return ids.map((id) => vocab.find(([k]) => k === Number(id))?.[1] ?? '').join('');
+    },
+  };
+
+  // 1. Standard create with escaped quotes
+  {
+    const lines = [];
+    const tracker = new IncrementalDslTracker({
+      tokenizer: tok,
+      eosIds: [151645, 151643],
+      initialText: SATSUKI_PREFIX_TEXT,
+      onLine: (line) => lines.push(line),
+    });
+    const stop = new SatsukiStoppingCriteria({ promptLen: 3, tracker });
+    const seq = [100n, 101n, 102n];
+    for (const [tokId, expectedStop] of [[2n, false], [3n, false], [4n, false], [5n, true]]) {
+      seq.push(tokId);
+      assert.deepEqual(stop([seq]), [expectedStop]);
+    }
+    assert.equal(tracker.stoppedReason, 'end');
+    assert.deepEqual(lines, [
+      'satsuki-compact-plan/1 create column',
+      'heading text="Hi \\"World\\""',
+    ]);
+    assert.equal(
+      finalizeDslText(tracker.getTextSoFar()),
+      'satsuki-compact-plan/1 create column\nheading text="Hi \\"World\\""\nend',
+    );
+  }
+
+  // 2. Edit ending with "}\nend" in single token
+  {
+    const tracker = new IncrementalDslTracker({ tokenizer: tok, initialText: SATSUKI_PREFIX_TEXT });
+    const stop = new SatsukiStoppingCriteria({ promptLen: 2, tracker });
+    const seq = [10n, 20n, 6n];
+    assert.deepEqual(stop([seq]), [false]);
+    seq.push(7n);
+    assert.deepEqual(stop([seq]), [true]);
+    assert.equal(tracker.stoppedReason, 'end');
+  }
+
+  // 3. Quote + newline + end in single token ("Ok"\nend)
+  {
+    const tracker = new IncrementalDslTracker({ tokenizer: tok, initialText: SATSUKI_PREFIX_TEXT });
+    const stop = new SatsukiStoppingCriteria({ promptLen: 1, tracker });
+    const seq = [10n, 2n, 8n];
+    assert.deepEqual(stop([seq]), [true]);
+    assert.equal(tracker.stoppedReason, 'end');
+  }
+
+  // 4. Unsupported stops immediately on reason "..." with escaped quotes and finalizes with \nend
+  {
+    const tracker = new IncrementalDslTracker({ tokenizer: tok, initialText: SATSUKI_PREFIX_TEXT });
+    const stop = new SatsukiStoppingCriteria({ promptLen: 1, tracker });
+    const seq = [10n, 9n];
+    assert.deepEqual(stop([seq]), [false]);
+    seq.push(10n);
+    assert.deepEqual(stop([seq]), [true]);
+    assert.equal(tracker.stoppedReason, 'unsupported_reason');
+    assert.equal(
+      finalizeDslText(tracker.getTextSoFar()),
+      'satsuki-compact-plan/1 unsupported\nreason "no \\"video\\" tool"\nend',
+    );
+  }
+
+  // 5. Ambiguous outcome stops on end
+  {
+    const tracker = new IncrementalDslTracker({ tokenizer: tok, initialText: SATSUKI_PREFIX_TEXT });
+    const stop = new SatsukiStoppingCriteria({ promptLen: 1, tracker });
+    const seq = [10n, 11n];
+    assert.deepEqual(stop([seq]), [false]);
+    seq.push(5n);
+    assert.deepEqual(stop([seq]), [true]);
+    assert.equal(tracker.stoppedReason, 'end');
+  }
+
+  // 6. Split UTF-8 across newline does not flush incomplete U+FFFD prematurely
+  {
+    const lines = [];
+    const tracker = new IncrementalDslTracker({
+      tokenizer: tok,
+      initialText: SATSUKI_PREFIX_TEXT,
+      onLine: (line) => lines.push(line),
+    });
+    assert.equal(tracker.pushToken(2), false); // commits header line
+    assert.equal(lines.length, 1);
+    assert.equal(tracker.pushToken(13), false); // "\n\uFFFD" must NOT split/emit yet
+    assert.equal(lines.length, 1);
+    assert.equal(tracker.pushToken(14), false); // completes "\n🚀\"" -> now splits and emits blank line
+    assert.equal(lines.length, 2);
+    assert.equal(tracker.pushToken(8), true); // 'button label="Ok"\nend' commits '🚀"button...' and stops on end
+  }
+
+  // 7. Cooperative abort immediately stops criterion
+  {
+    const tracker = new IncrementalDslTracker({ tokenizer: tok, initialText: SATSUKI_PREFIX_TEXT });
+    const stop = new SatsukiStoppingCriteria({ promptLen: 1, tracker });
+    stop.abort();
+    assert.deepEqual(stop([[10n, 2n]]), [true]);
+  }
+});
+
+test('BlockEosLogitsProcessor masks only eosIds and leaves other scores intact', () => {
+  const proc = new BlockEosLogitsProcessor([151645, 151643], { profile: true });
+  const logitsData = new Float32Array([0.1, 2.5, -1.0, 9.9, 4.2]);
+  const eosProc = new BlockEosLogitsProcessor([1, 3], { profile: true });
+  const out = eosProc([[1n, 2n]], { data: logitsData });
+  assert.equal(out.data[0], logitsData[0]);
+  assert.equal(out.data[1], -Infinity);
+  assert.equal(out.data[2], logitsData[2]);
+  assert.equal(out.data[3], -Infinity);
+  assert.ok(Math.abs(out.data[4] - 4.2) < 1e-6);
+  assert.equal(eosProc.calls, 1);
+  assert.ok(proc);
+});
+
+test('appendPrefixToInputs concatenates prefix IDs and attention mask without mutating inputs', () => {
+  const mockTok = createMockTokenizer([[82, SATSUKI_PREFIX_TEXT]]);
+  assert.deepEqual(resolveForcedPrefixIds(mockTok), [82]);
+
+  const origIds = new Tensor('int64', new BigInt64Array([10n, 20n, 30n]), [1, 3]);
+  const origMask = new Tensor('int64', new BigInt64Array([1n, 1n, 1n]), [1, 3]);
+  const next = appendPrefixToInputs({ input_ids: origIds, attention_mask: origMask }, [82, 1862], Tensor);
+
+  assert.deepEqual(origIds.dims, [1, 3]);
+  assert.deepEqual(next.input_ids.dims, [1, 5]);
+  assert.deepEqual(next.attention_mask.dims, [1, 5]);
+  assert.deepEqual(Array.from(next.input_ids.data), [10n, 20n, 30n, 82n, 1862n]);
+  assert.deepEqual(Array.from(next.attention_mask.data), [1n, 1n, 1n, 1n, 1n]);
+});
+
+test('Real tokenizer resolves exact forced prefix token IDs when local artifact exists', async () => {
+  const modelDir = resolve('artifacts/satsuki-qwen3-0.6b-webgpu');
+  if (!existsSync(resolve(modelDir, 'tokenizer.json'))) return;
+
+  env.allowRemoteModels = false;
+  env.allowLocalModels = true;
+  env.localModelPath = './artifacts/';
+  const tok = await AutoTokenizer.from_pretrained('satsuki-qwen3-0.6b-webgpu');
+  const ids = resolveForcedPrefixIds(tok);
+  assert.deepEqual(ids, EXPECTED_FORCED_PREFIX_IDS);
+});
+
+test('createSingleFlightController serializes work, supersedes stale queued jobs, and supports abort', async () => {
+  const sf = createSingleFlightController();
+  const executed = [];
+  let releaseFirst;
+  const firstGate = new Promise((r) => {
+    releaseFirst = r;
+  });
+
+  const job1 = sf.begin(1);
+  const p1 = job1.run(async (entry) => {
+    executed.push('start:1');
+    await firstGate;
+    return entry.aborted ? { aborted: true, reason: entry.reason } : { ok: 1 };
+  });
+  await Promise.resolve(); // let job1 enter in-flight state
+
+  // Queue job 2 then immediately supersede with job 3 before job 1 finishes
+  const job2 = sf.begin(2);
+  const p2 = job2.run(async () => {
+    executed.push('start:2');
+    return { ok: 2 };
+  });
+
+  const job3 = sf.begin(3);
+  const p3 = job3.run(async () => {
+    executed.push('start:3');
+    return { ok: 3 };
+  });
+
+  releaseFirst();
+  const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+  assert.equal(r1.aborted, true);
+  assert.equal(r1.reason, 'superseded');
+  assert.equal(r2.aborted, true);
+  assert.equal(r3.ok, 3);
+  assert.deepEqual(executed, ['start:1', 'start:3']);
+
+  // Explicit abort on queued job 4
+  const job4 = sf.begin(4);
+  sf.abort(4, 'reset');
+  const r4 = await job4.run(async () => {
+    executed.push('start:4');
+    return { ok: 4 };
+  });
+  assert.equal(r4.aborted, true);
+  assert.equal(r4.reason, 'reset');
+  assert.deepEqual(executed, ['start:1', 'start:3']);
+});
+
+
+test('argmaxFp16ExcludingEos handles FP16 bit patterns (-0/+0, negatives, Inf, NaN, ties) and Float32Array', () => {
+  // FP16 bit encodings:
+  // +0.0 = 0x0000, -0.0 = 0x8000, -1.0 = 0xBC00, +1.0 = 0x3C00, +2.0 = 0x4000
+  // -Inf = 0xFC00, +Inf = 0x7C00, NaN = 0x7E00
+  const eos = new Set([1, 5]);
+  const arr1 = new Uint16Array([
+    0x7e00, // idx 0: NaN (skip)
+    0x7c00, // idx 1: +Inf (EOS, skip)
+    0xbc00, // idx 2: -1.0
+    0x8000, // idx 3: -0.0
+    0x0000, // idx 4: +0.0 (tie with idx 3 -> first max wins => 3)
+    0x4000, // idx 5: +2.0 (EOS, skip)
+  ]);
+  assert.equal(argmaxFp16ExcludingEos(arr1, eos), 3);
+
+  const arr2 = new Uint16Array([0xfc00, 0xbc00, 0x3c00, 0x4000, 0x4000]);
+  assert.equal(argmaxFp16ExcludingEos(arr2, new Set()), 3);
+
+  const arrNeg = new Uint16Array([0xfc00, 0xc000 /* -2.0 */, 0xbc00 /* -1.0 */]);
+  assert.equal(argmaxFp16ExcludingEos(arrNeg, new Set()), 2);
+
+  const f32 = new Float32Array([Number.NaN, 100.0, -5.0, 2.5, 2.5]);
+  assert.equal(argmaxFp16ExcludingEos(f32, new Set([1])), 3);
+});
+
+test('isExactTokenPrefix and extractContextPrefixIds match real tokenizer chat template prefixes', async () => {
+  assert.equal(isExactTokenPrefix([1, 2, 3, 4], [1, 2]), true);
+  assert.equal(isExactTokenPrefix([1, 2], [1, 2]), false);
+  assert.equal(isExactTokenPrefix([1, 2, 3], []), false);
+  assert.equal(isExactTokenPrefix([1, 2, 3], [1, 9]), false);
+
+  const modelDir = resolve('artifacts/satsuki-qwen3-0.6b-webgpu');
+  if (!existsSync(resolve(modelDir, 'tokenizer.json'))) return;
+
+  env.allowRemoteModels = false;
+  env.allowLocalModels = true;
+  env.localModelPath = './artifacts/';
+  const tok = await AutoTokenizer.from_pretrained('satsuki-qwen3-0.6b-webgpu');
+
+  const messages = buildSatsukiMessages({
+    request: 'Change the title to "Live Console".',
+    state: { filters: { query: 'abc' } },
+    actions: ['applyFilters'],
+    currentSpec: {
+      version: 'satsuki-spec/1',
+      root: { id: 'col', type: 'column', children: [{ id: 'h1', type: 'heading', text: 'Old' }] },
+    },
+  });
+  const inputs = tok.apply_chat_template(messages, {
+    add_generation_prompt: true,
+    enable_thinking: false,
+    tokenize: true,
+    return_dict: true,
+    return_tensors: 'pt',
+  });
+  const fullPromptIds = [...Array.from(inputs.input_ids.data, Number), ...EXPECTED_FORCED_PREFIX_IDS];
+  const { systemPrefixIds, contextPrefixIds } = extractContextPrefixIds(tok, messages, fullPromptIds);
+  assert.ok(systemPrefixIds && systemPrefixIds.length >= 32, 'Expected systemPrefixIds >= 32 tokens');
+  assert.ok(contextPrefixIds && contextPrefixIds.length > systemPrefixIds.length, 'Expected contextPrefixIds > systemPrefixIds');
+  assert.equal(isExactTokenPrefix(fullPromptIds, systemPrefixIds), true);
+  assert.equal(isExactTokenPrefix(fullPromptIds, contextPrefixIds), true);
+});
+
+test('createFastWebGpuDecoder manages KV-prefix slots, GPU buffer disposal, logits/next_token_id, and abort cleanly', async () => {
+  const sysText = '<|im_start|>system\n' + 'sys '.repeat(40) + '<|im_end|>\n';
+  const ctxA = '<|im_start|>user\nContext: {"scene":"A",' + '"k":"v",'.repeat(20) + '}';
+  const ctxB = '<|im_start|>user\nContext: {"scene":"B",' + '"k":"w",'.repeat(20) + '}';
+
+  // Map distinct token chunks for deterministic mock tokenization
+  const tokenMap = new Map();
+  let nextVocabId = 100;
+  function getIdsForWords(str) {
+    const words = str.split(/(\s+)/).filter(Boolean);
+    return words.map((w) => {
+      if (!tokenMap.has(w)) tokenMap.set(w, nextVocabId++);
+      return tokenMap.get(w);
+    });
+  }
+
+  // Reserve special/output IDs 1..10
+  const OUT_CREATE = 2; // ' create column\n'
+  const OUT_ITEM = 3;   // 'heading text="A"\n'
+  const OUT_END = 4;    // 'end'
+  const EOS_A = 151645;
+  const EOS_B = 151643;
+
+  const mockTok = {
+    all_special_ids: [EOS_A, EOS_B],
+    apply_chat_template(messages, opts) {
+      const sysMsg = messages[0].content;
+      const usrMsg = messages[1].content;
+      const text = `<|im_start|>system\n${sysMsg}<|im_end|>\n<|im_start|>user\n${usrMsg}<|im_end|>\n<|im_start|>assistant\n`;
+      if (opts?.tokenize === false) return text;
+      const ids = getIdsForWords(text);
+      return {
+        input_ids: new Tensor('int64', BigInt64Array.from(ids, BigInt), [1, ids.length]),
+      };
+    },
+    encode(str) {
+      return getIdsForWords(str);
+    },
+    decode(ids) {
+      return ids
+        .map((id) => {
+          if (id === 82) return 'satsuki-compact-plan/1';
+          if (id === OUT_CREATE) return ' create column\n';
+          if (id === OUT_ITEM) return 'heading text="A"\n';
+          if (id === OUT_END) return 'end';
+          return '';
+        })
+        .join('');
+    },
+  };
+
+  function makeFakeSession({ useGpuArgMax = false } = {}) {
+    const liveGpuTensors = new Set();
+    const disposedLog = [];
+    const runCalls = [];
+    let tensorSeq = 0;
+
+    const makeGpuTensor = (tag, seqLen) => {
+      const obj = {
+        id: ++tensorSeq,
+        tag,
+        location: 'gpu-buffer',
+        dims: [1, 2, seqLen, 4],
+        dispose() {
+          liveGpuTensors.delete(obj);
+          disposedLog.push(obj.id);
+        },
+      };
+      liveGpuTensors.add(obj);
+      return obj;
+    };
+
+    const session = {
+      inputNames: ['input_ids', 'attention_mask', 'past_key_values.0.key', 'past_key_values.0.value'],
+      outputNames: [useGpuArgMax ? 'next_token_id' : 'logits', 'present.0.key', 'present.0.value'],
+      inputMetadata: [
+        { name: 'past_key_values.0.key', shape: ['batch_size', 2, 'past_sequence_length', 4] },
+      ],
+      async run(feeds) {
+        const pastKey = feeds['past_key_values.0.key'];
+        const pastLen = pastKey?.dims?.[2] ?? 0;
+        const curLen = feeds.input_ids.dims[1];
+        const totalLen = pastLen + curLen;
+        runCalls.push({ curLen, pastLen, totalLen, pastId: pastKey?.id ?? null });
+
+        // Assert cached tensors used as inputs were NOT already disposed
+        if (pastKey?.location === 'gpu-buffer') {
+          assert.equal(liveGpuTensors.has(pastKey), true, `Input GPU tensor ${pastKey.id} was already disposed!`);
+        }
+
+        // Determine scripted next token based on last input token
+        const lastIn = Number(feeds.input_ids.data[curLen - 1]);
+        let nextTok = OUT_CREATE;
+        if (lastIn === OUT_CREATE) nextTok = OUT_ITEM;
+        else if (lastIn === OUT_ITEM) nextTok = OUT_END;
+
+        const out = {
+          'present.0.key': makeGpuTensor('k', totalLen),
+          'present.0.value': makeGpuTensor('v', totalLen),
+        };
+        if (useGpuArgMax) {
+          out.next_token_id = { location: 'cpu', dims: [1], data: new BigInt64Array([BigInt(nextTok)]) };
+        } else {
+          const logits = new Uint16Array(151936);
+          logits[EOS_A] = 0x7c00; // +Inf on EOS must be skipped!
+          logits[nextTok] = 0x4000; // +2.0
+          out.logits = { location: 'cpu', dims: [1, 1, 151936], data: logits };
+        }
+        return out;
+      },
+    };
+    return { session, liveGpuTensors, disposedLog, runCalls };
+  }
+
+  // Case A: logits mode + system/scene KV cache hit + eviction + cleanup
+  {
+    const { session, liveGpuTensors, runCalls } = makeFakeSession({ useGpuArgMax: false });
+    const decoder = createFastWebGpuDecoder({
+      model: { sessions: { model: session }, config: { num_key_value_heads: 2, head_dim: 4 } },
+      tokenizer: mockTok,
+      TensorCtor: Tensor,
+      eosIds: [EOS_A, EOS_B],
+      forcedPrefixIds: [82],
+    });
+
+    const msgA1 = [
+      { role: 'system', content: 'sys '.repeat(40) },
+      { role: 'user', content: `Context: { "scene": "A", ${'"k": "v", '.repeat(20)} }\nRequest: edit 1` },
+    ];
+    const msgA2 = [
+      { role: 'system', content: 'sys '.repeat(40) },
+      { role: 'user', content: `Context: { "scene": "A", ${'"k": "v", '.repeat(20)} }\nRequest: edit 2` },
+    ];
+    const msgB = [
+      { role: 'system', content: 'sys '.repeat(40) },
+      { role: 'user', content: `Context: { "scene": "B", ${'"k": "w", '.repeat(20)} }\nRequest: edit 3` },
+    ];
+
+    const r1 = await decoder.generate({ messages: msgA1 });
+    assert.equal(r1.aborted, false);
+    assert.equal(r1.text, 'satsuki-compact-plan/1 create column\nheading text="A"\nend');
+    assert.equal(r1.kvCacheSlot, 'scene');
+    // Only systemCache (2) + sceneCache (2) = 4 GPU tensors should remain alive!
+    assert.equal(liveGpuTensors.size, 4);
+
+    // Second request on same scene A should hit sceneCache directly (0 extra cache rebuilds)
+    const callsBefore2 = runCalls.length;
+    const r2 = await decoder.generate({ messages: msgA2 });
+    assert.equal(r2.kvCacheSlot, 'scene');
+    assert.equal(r2.kvCacheHitLen, r1.kvCacheHitLen);
+    assert.equal(runCalls[callsBefore2].pastLen, r1.kvCacheHitLen);
+    assert.equal(liveGpuTensors.size, 4);
+
+    // Request on scene B should hit systemCache first, evict scene A GPU buffers cleanly, and cache scene B
+    const r3 = await decoder.generate({ messages: msgB });
+    assert.equal(r3.kvCacheSlot, 'scene');
+    assert.equal(liveGpuTensors.size, 4);
+
+    // One-off create request (no "scene": in Context) must hit systemCache in 1 prefill pass and preserve scene B
+    const msgCreate = [
+      { role: 'system', content: 'sys '.repeat(40) },
+      { role: 'user', content: `Context: { "state": { ${'"f": 1, '.repeat(25)} } }\nRequest: create ui` },
+    ];
+    const sysLen = decoder.getCacheStats().systemSeqLen;
+    const sceneLenBefore = decoder.getCacheStats().sceneSeqLen;
+    const callsBeforeCreate = runCalls.length;
+    const rCreate = await decoder.generate({ messages: msgCreate });
+    assert.equal(rCreate.kvCacheSlot, 'system');
+    assert.equal(rCreate.kvCacheHitLen, sysLen);
+    assert.equal(runCalls[callsBeforeCreate].pastLen, sysLen);
+    assert.equal(runCalls.length - callsBeforeCreate, rCreate.decodeSteps);
+    assert.equal(decoder.getCacheStats().sceneSeqLen, sceneLenBefore);
+    assert.equal(liveGpuTensors.size, 4);
+
+    // Mid-generation abort must not leak transient buffers and must keep cached prefix intact
+    const abortSignal = { aborted: false };
+    const rAbort = await decoder.generate({
+      messages: msgB,
+      abortSignal,
+      onToken: () => { abortSignal.aborted = true; },
+    });
+    assert.equal(rAbort.aborted, true);
+    assert.equal(liveGpuTensors.size, 4);
+
+    decoder.dispose();
+    assert.equal(liveGpuTensors.size, 0);
+  }
+
+  // Case B: GPU ArgMax (`next_token_id`) path
+  {
+    const { session, liveGpuTensors } = makeFakeSession({ useGpuArgMax: true });
+    const decoder = createFastWebGpuDecoder({
+      model: { sessions: { model: session }, config: { num_key_value_heads: 2, head_dim: 4 } },
+      tokenizer: mockTok,
+      TensorCtor: Tensor,
+      eosIds: [EOS_A, EOS_B],
+      forcedPrefixIds: [82],
+    });
+    assert.equal(decoder.getCacheStats().hasGpuArgMax, true);
+    const r = await decoder.generate({
+      messages: [
+        { role: 'system', content: 'sys '.repeat(40) },
+        { role: 'user', content: `Context: {"scene":"X",${'"k":"v",'.repeat(20)}}\nRequest: go` },
+      ],
+    });
+    assert.equal(r.hasGpuArgMax, true);
+    assert.equal(r.text, 'satsuki-compact-plan/1 create column\nheading text="A"\nend');
+    decoder.dispose();
+    assert.equal(liveGpuTensors.size, 0);
+  }
+});
