@@ -1142,30 +1142,49 @@ test('prepareRequestSpecContext + createHybridSpeculativeDrafter drafts exact DS
   const reqCtx = prepareRequestSpecContext({ tokenizer: tok, messages });
   assert.ok(reqCtx);
 
-  // bind= on slider line should score number field filters.minScore and match partial prefix " bind=f"
+  // bind= on slider line should score number field filters.minScore, match partial prefix " bind=f", and chain range
   const genBindPrefix = enc('slider label="Min Score" bind=f');
   const draftBind = safeDrafter.draft([], genBindPrefix, 7, reqCtx);
-  assert.equal(tok.decode(draftBind, { skip_special_tokens: false }), 'ilters.minScore');
+  assert.equal(tok.decode(draftBind, { skip_special_tokens: false }), 'ilters.minScore min=0 max');
 
-  // bind= on toggle line should prefer boolean field filters.inStock
+  // bind= on toggle line should prefer boolean field filters.inStock and chain newline
   const genToggle = enc('toggle label="Enabled" bind');
   const draftToggle = safeDrafter.draft([], genToggle, 7, reqCtx);
-  assert.equal(tok.decode(draftToggle, { skip_special_tokens: false }), '=filters.inStock');
+  assert.equal(tok.decode(draftToggle, { skip_special_tokens: false }), '=filters.inStock\n');
 
-  // action= should draft action name
+  // action= should draft action name and chain newline
   const genAction = enc('button label="Apply Filters" action');
   const draftAction = safeDrafter.draft([], genAction, 7, reqCtx);
-  assert.equal(tok.decode(draftAction, { skip_special_tokens: false }), '=applyFilters');
+  assert.equal(tok.decode(draftAction, { skip_special_tokens: false }), '=applyFilters\n');
 
-  // label=" should draft quoted string
+  // label=" should draft quoted string and chain bind=
   const genQuote = enc('input label="');
   const draftQuote = safeDrafter.draft([], genQuote, 7, reqCtx);
-  assert.equal(tok.decode(draftQuote, { skip_special_tokens: false }), 'Search"');
+  assert.ok(tok.decode(draftQuote, { skip_special_tokens: false }).startsWith('Search" bind='));
 
   // scene edit verb should draft scene ID
   const genScene = enc('satsuki-compact-plan/1 edit\nset');
   const draftScene = safeDrafter.draft([], genScene, 7, reqCtx);
   assert.equal(tok.decode(draftScene, { skip_special_tokens: false }), ' hero-heading');
+
+  // nested scene.root.children and unquoted options lists should be extracted
+  const nestedMessages = [
+    { role: 'system', content: 'sys' },
+    {
+      role: 'user',
+      content: 'Context: {"scene":{"root":{"children":[{"id":"cluster-heading","type":"heading","text":"Cluster View"}]}},"state":{"filters":{"status":"All"}}}\nRequest: Rename "Cluster View" to "Prod View" or select options All, Open, Closed',
+    },
+  ];
+  const nestedCtx = prepareRequestSpecContext({ tokenizer: tok, messages: nestedMessages });
+  assert.ok(nestedCtx);
+  assert.equal(
+    tok.decode(safeDrafter.draft([], enc('satsuki-compact-plan/1 edit\nset'), 7, nestedCtx), { skip_special_tokens: false }),
+    ' cluster-heading',
+  );
+  assert.ok(
+    tok.decode(safeDrafter.draft([], enc('select label="Status" bind=filters.status options'), 7, nestedCtx), { skip_special_tokens: false })
+      .startsWith('=["All","Open"'),
+  );
 });
 
 test('createFastWebGpuDecoder speculative parity holds with maxDraftTokens = 7 across full accept, partial, and 0-accept', async () => {

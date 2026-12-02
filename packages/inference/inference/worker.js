@@ -23,6 +23,8 @@ import {
   IncrementalCompactPlanTracker,
   appendPrefixToInputs,
   finalizeCompactPlanText,
+  matchCompactPlanRequestSlot,
+  prepareCompactPlanSpecContext,
   resolveForcedPrefixIds,
 } from './compact-plan-helpers.js';
 
@@ -193,6 +195,8 @@ async function prepareCompactFastDecoder(config, controller, modelLoad) {
       systemPrompt: config.fastDecoder?.warmupSystemPrompt ?? null,
       speculative,
       maxDraftTokens,
+      matchRequestSlot: matchCompactPlanRequestSlot,
+      prepareSpecContext: prepareCompactPlanSpecContext,
     });
     fastDecoderGenerationConfig = Object.freeze({ speculative, maxDraftTokens });
     fastDecoderRuntime.available = true;
