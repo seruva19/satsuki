@@ -1,6 +1,6 @@
 // Terse / casual free-form English Holdout C (tests compile validity on short prompts without explicit bindings).
 import { mkdir, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { buildSatsukiMessages } from './satsuki-vocab.mjs';
 
 const TERSE_PROMPTS = [
@@ -32,8 +32,15 @@ const SHOWCASE_STATE = {
 const SHOWCASE_ACTIONS = ['applyFilters', 'deployNow', 'exportCsv', 'resetEq', 'resetFilters', 'saveSettings'];
 
 async function main() {
-  const outDir = resolve('artifacts/datasets/satsuki-dsl');
-  await mkdir(outDir, { recursive: true });
+  const argv = process.argv.slice(2);
+  let customOut = null;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--out' && i + 1 < argv.length) customOut = argv[++i];
+    else if (argv[i].startsWith('--out=')) customOut = argv[i].slice('--out='.length);
+    else if (!argv[i].startsWith('-') && !customOut) customOut = argv[i];
+  }
+  const outPath = customOut ? resolve(customOut) : resolve('artifacts/datasets/satsuki-dsl', 'holdout_c_terse.jsonl');
+  await mkdir(dirname(outPath), { recursive: true });
   const rows = TERSE_PROMPTS.map((req, idx) => ({
     id: `hc-ts-${idx}`,
     kind: 'terse',
@@ -42,7 +49,6 @@ async function main() {
     target: 'satsuki-compact-plan/1 create column\nbutton label="Ok"\nend',
     messages: buildSatsukiMessages({ request: req, state: SHOWCASE_STATE, actions: SHOWCASE_ACTIONS }),
   }));
-  const outPath = resolve(outDir, 'holdout_c_terse.jsonl');
   await writeFile(outPath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
   console.log(`Wrote ${rows.length} terse free-form cases -> ${outPath}`);
 }

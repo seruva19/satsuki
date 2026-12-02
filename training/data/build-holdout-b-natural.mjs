@@ -1,6 +1,6 @@
 // Independent human-style natural English Holdout B (fresh domains, varied phrasing, ID-free edits).
 import { mkdir, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { createLineCodec } from '../../packages/compiler/compiler/line-codec.js';
 import { buildCapabilitySnapshot, defaultCatalog, defaultPlanRecipes } from '../../packages/facade/library/index.js';
 import { SATSUKI_QUALIFICATION, buildSatsukiMessages } from './satsuki-vocab.mjs';
@@ -258,7 +258,15 @@ async function main() {
     });
   });
 
-  const outPath = resolve(outDir, 'holdout_b_natural.jsonl');
+  const argv = process.argv.slice(2);
+  let customOut = null;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--out' && i + 1 < argv.length) customOut = argv[++i];
+    else if (argv[i].startsWith('--out=')) customOut = argv[i].slice('--out='.length);
+    else if (!argv[i].startsWith('-') && !customOut) customOut = argv[i];
+  }
+  const outPath = customOut ? resolve(customOut) : resolve(outDir, 'holdout_b_natural.jsonl');
+  await mkdir(dirname(outPath), { recursive: true });
   await writeFile(outPath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
   console.log(`Wrote ${rows.length} natural out-of-distribution cases -> ${outPath}`);
 }

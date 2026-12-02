@@ -100,6 +100,7 @@ npm test
 
 - Model weights (BF16 teacher, KL-QAT BF16, and WebGPU INT4): [AkaneTendo25/satsuki-qwen3-0.6b](https://huggingface.co/AkaneTendo25/satsuki-qwen3-0.6b)
 - Training and evaluation dataset: [AkaneTendo25/satsuki-dsl-v3](https://huggingface.co/datasets/AkaneTendo25/satsuki-dsl-v3)
+- Local training, KL-QAT, and WebGPU ONNX export guide: [training/README.md](training/README.md)
 
 ## Google Colab
 

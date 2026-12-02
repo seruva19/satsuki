@@ -103,6 +103,7 @@ def run_eval_generation(model, tokenizer, eval_rows, out_path, batch_size=32, ma
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen3-0.6B")
+    ap.add_argument("--revision", default=None, help="Optional Hugging Face model revision/commit hash")
     ap.add_argument("--train", required=True)
     ap.add_argument("--eval", required=True)
     ap.add_argument("--out", required=True)
@@ -122,7 +123,8 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     print(f"[init] GPU: {torch.cuda.get_device_name(0)} | model: {args.model}", flush=True)
-    tokenizer = AutoTokenizer.from_pretrained(args.model)
+    hf_kwargs = {"revision": args.revision} if args.revision else {}
+    tokenizer = AutoTokenizer.from_pretrained(args.model, **hf_kwargs)
     if tokenizer.pad_token_id is None:
         tokenizer.pad_token_id = tokenizer.eos_token_id
 
@@ -148,6 +150,7 @@ def main():
         args.model,
         dtype=amp_dtype,
         attn_implementation="sdpa",
+        **hf_kwargs,
     ).cuda()
     model.config.use_cache = False
     model.gradient_checkpointing_enable()

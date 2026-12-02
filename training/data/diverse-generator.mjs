@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createLineCodec } from '../../packages/compiler/compiler/line-codec.js';
 import { buildCapabilitySnapshot, defaultCatalog, defaultPlanRecipes } from '../../packages/facade/library/index.js';
@@ -661,26 +661,89 @@ export function sampleAmbiguousCase(rng, { idPrefix = 'am' } = {}) {
   };
 }
 
-async function main() {
-  const outDir = resolve('artifacts/datasets/satsuki-dsl');
-  await mkdir(outDir, { recursive: true });
-  const rng = mulberry32(424242);
+function parseCliArgs(argv) {
+  const opts = {
+    out: null,
+    holdout: null,
+    outDir: 'artifacts/datasets/satsuki-dsl',
+    count: 18000,
+    holdoutCount: 800,
+    seed: 424242,
+    positional: [],
+  };
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === '--out' && i + 1 < argv.length) {
+      opts.out = argv[++i];
+    } else if (arg.startsWith('--out=')) {
+      opts.out = arg.slice('--out='.length);
+    } else if (arg === '--holdout' && i + 1 < argv.length) {
+      opts.holdout = argv[++i];
+    } else if (arg.startsWith('--holdout=')) {
+      opts.holdout = arg.slice('--holdout='.length);
+    } else if (arg === '--out-dir' && i + 1 < argv.length) {
+      opts.outDir = argv[++i];
+    } else if (arg.startsWith('--out-dir=')) {
+      opts.outDir = arg.slice('--out-dir='.length);
+    } else if (arg === '--count' && i + 1 < argv.length) {
+      opts.count = Number(argv[++i]);
+    } else if (arg.startsWith('--count=')) {
+      opts.count = Number(arg.slice('--count='.length));
+    } else if (arg === '--holdout-count' && i + 1 < argv.length) {
+      opts.holdoutCount = Number(argv[++i]);
+    } else if (arg.startsWith('--holdout-count=')) {
+      opts.holdoutCount = Number(arg.slice('--holdout-count='.length));
+    } else if (arg === '--seed' && i + 1 < argv.length) {
+      opts.seed = Number(argv[++i]);
+    } else if (arg.startsWith('--seed=')) {
+      opts.seed = Number(arg.slice('--seed='.length));
+    } else if (!arg.startsWith('-')) {
+      opts.positional.push(arg);
+    } else {
+      throw new Error(`Unknown argument: ${arg}`);
+    }
+  }
+  // Backward-compatible positional args: [totalTrain] [customOut]
+  if (opts.positional[0] !== undefined) opts.count = Number(opts.positional[0]);
+  if (opts.positional[1] !== undefined && !opts.out) opts.out = opts.positional[1];
 
-  // Build Holdout A (500 create with disjoint topologies + 250 edit + 30 unsupported + 20 ambiguous = 800)
+  if (!Number.isInteger(opts.count) || opts.count <= 0) {
+    throw new Error(`Invalid --count value: ${opts.count}`);
+  }
+  if (!Number.isInteger(opts.holdoutCount) || opts.holdoutCount <= 0) {
+    throw new Error(`Invalid --holdout-count value: ${opts.holdoutCount}`);
+  }
+  if (!Number.isFinite(opts.seed)) {
+    throw new Error(`Invalid --seed value: ${opts.seed}`);
+  }
+  return opts;
+}
+
+async function main() {
+  const cli = parseCliArgs(process.argv.slice(2));
+  const outDir = resolve(cli.outDir);
+  const rng = mulberry32(cli.seed >>> 0);
+
+  // Build Holdout A (default 800: 500 create with disjoint topologies + 250 edit + 30 unsupported + 20 ambiguous)
+  const nCreate = Math.round((cli.holdoutCount * 500) / 800);
+  const nEdit = Math.round((cli.holdoutCount * 250) / 800);
+  const nUnsup = Math.round((cli.holdoutCount * 30) / 800);
+  const nAmbig = Math.max(0, cli.holdoutCount - nCreate - nEdit - nUnsup);
+
   const holdoutA = [];
   const holdoutTopos = new Set();
-  for (let i = 0; i < 500; i++) {
+  for (let i = 0; i < nCreate; i++) {
     const r = sampleCreateCase(rng, { wantHoldout: true, idPrefix: `ha-cr-${i}` });
     holdoutTopos.add(r.topology);
     holdoutA.push(r);
   }
-  for (let i = 0; i < 250; i++) holdoutA.push(sampleEditCase(rng, { idPrefix: `ha-ed-${i}` }));
-  for (let i = 0; i < 30; i++) holdoutA.push(sampleUnsupportedCase(rng, { idPrefix: `ha-un-${i}` }));
-  for (let i = 0; i < 20; i++) holdoutA.push(sampleAmbiguousCase(rng, { idPrefix: `ha-am-${i}` }));
+  for (let i = 0; i < nEdit; i++) holdoutA.push(sampleEditCase(rng, { idPrefix: `ha-ed-${i}` }));
+  for (let i = 0; i < nUnsup; i++) holdoutA.push(sampleUnsupportedCase(rng, { idPrefix: `ha-un-${i}` }));
+  for (let i = 0; i < nAmbig; i++) holdoutA.push(sampleAmbiguousCase(rng, { idPrefix: `ha-am-${i}` }));
 
   // Build training split
   // Mix: 42% structured create, 16% terse/free-form create, 36% edit, 4% unsupported, 2% ambiguous
-  const totalTrain = Number(process.argv[2] ?? 20000);
+  const totalTrain = cli.count;
   const trainAll = [];
   const trainTopos = new Set();
   const trainFieldForms = new Set();
@@ -711,19 +774,42 @@ async function main() {
   if (overlap !== 0) throw new Error(`Topology leakage detected: ${overlap}`);
 
   const toJsonl = (rows) => rows.map((r) => JSON.stringify(r)).join('\n') + '\n';
-  const customOut = process.argv[3];
-  if (customOut) {
-    await writeFile(resolve(outDir, customOut), toJsonl(trainAll), 'utf8');
-    console.log(JSON.stringify({ out: customOut, total: trainAll.length, uniqueCreateTopologies: trainTopos.size, overlapWithHoldoutA: overlap }, null, 2));
+  if (cli.out || cli.holdout) {
+    const written = {};
+    if (cli.out) {
+      const trainPath = cli.positional[1] && !cli.out.includes('/') && !cli.out.includes('\\')
+        ? resolve(outDir, cli.out)
+        : resolve(cli.out);
+      await mkdir(dirname(trainPath), { recursive: true });
+      await writeFile(trainPath, toJsonl(trainAll), 'utf8');
+      written.train = trainPath;
+    }
+    if (cli.holdout) {
+      const holdoutPath = resolve(cli.holdout);
+      await mkdir(dirname(holdoutPath), { recursive: true });
+      await writeFile(holdoutPath, toJsonl(holdoutA), 'utf8');
+      written.holdoutA = holdoutPath;
+    }
+    console.log(JSON.stringify({
+      version: 'satsuki-dsl-v3',
+      seed: cli.seed,
+      written,
+      train: { total: trainAll.length, uniqueCreateTopologies: trainTopos.size, uniqueFieldForms: trainFieldForms.size },
+      holdoutA: { count: holdoutA.length, uniqueCreateTopologies: holdoutTopos.size },
+      overlapWithHoldoutA: overlap,
+    }, null, 2));
     return;
   }
+
+  await mkdir(outDir, { recursive: true });
   await writeFile(resolve(outDir, 'holdout_a.jsonl'), toJsonl(holdoutA), 'utf8');
-  await writeFile(resolve(outDir, 'train_2k.jsonl'), toJsonl(trainAll.slice(0, 2000)), 'utf8');
+  await writeFile(resolve(outDir, 'train.jsonl'), toJsonl(trainAll), 'utf8');
+  if (totalTrain >= 2000) await writeFile(resolve(outDir, 'train_2k.jsonl'), toJsonl(trainAll.slice(0, 2000)), 'utf8');
   if (totalTrain >= 10000) await writeFile(resolve(outDir, 'train_10k.jsonl'), toJsonl(trainAll.slice(0, 10000)), 'utf8');
-  if (totalTrain >= 20000) await writeFile(resolve(outDir, `train_${totalTrain / 1000}k.jsonl`), toJsonl(trainAll), 'utf8');
 
   const summary = {
-    version: 'satsuki-dsl-v1',
+    version: 'satsuki-dsl-v3',
+    seed: cli.seed,
     systemPrompt: SATSUKI_SYSTEM_PROMPT,
     holdoutA: { count: holdoutA.length, uniqueCreateTopologies: holdoutTopos.size },
     train: {

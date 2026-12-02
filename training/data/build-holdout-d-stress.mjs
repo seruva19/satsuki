@@ -1,6 +1,6 @@
 // Holdout D: 40-case optimization-risk stress suite (rare OOD, symbols/Unicode/quotes/URLs, long-context edits, edit chains, unsupported, ambiguous).
 import { mkdir, writeFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { createLineCodec } from '../../packages/compiler/compiler/line-codec.js';
 import { buildCapabilitySnapshot, defaultCatalog, defaultPlanRecipes } from '../../packages/facade/library/index.js';
 import { SATSUKI_QUALIFICATION, buildSatsukiMessages } from './satsuki-vocab.mjs';
@@ -748,8 +748,15 @@ function buildAmbiguousRows() {
 }
 
 async function main() {
-  const outDir = resolve('artifacts/datasets/satsuki-dsl');
-  await mkdir(outDir, { recursive: true });
+  const argv = process.argv.slice(2);
+  let customOut = null;
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--out' && i + 1 < argv.length) customOut = argv[++i];
+    else if (argv[i].startsWith('--out=')) customOut = argv[i].slice('--out='.length);
+    else if (!argv[i].startsWith('-') && !customOut) customOut = argv[i];
+  }
+  const outPath = customOut ? resolve(customOut) : resolve('artifacts/datasets/satsuki-dsl', 'holdout_d_stress.jsonl');
+  await mkdir(dirname(outPath), { recursive: true });
   const rows = [
     ...RARE_CREATE_SPECS.map((s, i) => makeCreateRow(`hd-rare-${i}`, 'rare_domain', s)),
     ...SYMBOL_CREATE_SPECS.map((s, i) => makeCreateRow(`hd-sym-${i}`, 'symbols_unicode_quotes', s)),
@@ -758,7 +765,6 @@ async function main() {
     ...buildUnsupportedRows(),
     ...buildAmbiguousRows(),
   ];
-  const outPath = resolve(outDir, 'holdout_d_stress.jsonl');
   await writeFile(outPath, rows.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
   console.log(`Wrote ${rows.length} Holdout D stress cases -> ${outPath}`);
 }

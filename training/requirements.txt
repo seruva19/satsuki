@@ -1,0 +1,9 @@
+# Python dependencies for Satsuki Stage 1 (SFT), Stage 2 (KL-QAT), and Stage 3 (WebGPU INT4 ONNX export).
+# Install PyTorch matching your CUDA version first if needed: https://pytorch.org/get-started/locally/
+torch>=2.5.0
+transformers>=4.51.0,<6.0.0
+accelerate>=1.2.0
+safetensors>=0.4.5
+huggingface_hub>=0.28.0
+onnx>=1.17.0
+onnxruntime-genai>=0.12.0
