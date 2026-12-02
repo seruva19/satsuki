@@ -1,15 +1,23 @@
 import { validateWorkerStageReceipt } from './worker-stage-receipt.js';
 import { validateCheckpointProfile } from '@satsuki/ir/contracts/checkpoint-profile.js';
+import { LINE_PLAN_VERSION } from '@satsuki/ir/contracts/line-grammar.js';
 
 export const PROMPT_PROTOCOL_VERSION = 'satsuki-chat-template-v1';
 export const DECODER_VERSION = 'satsuki-json-prefix-v1';
 export const JSON_OUTPUT_FORMAT = 'satsuki-response/1';
 export const MODEL_IR_OUTPUT_FORMAT = 'satsuki-model/0';
 export const MODEL_IR_DECODER_VERSION = 'satsuki-model-prefix-v1';
+export const COMPACT_PLAN_OUTPUT_FORMAT = LINE_PLAN_VERSION;
+export const COMPACT_PLAN_DECODER_VERSION = 'satsuki-compact-plan-greedy-v1';
 
 export const DEFAULT_OUTPUT_PROTOCOL = Object.freeze({
   format: JSON_OUTPUT_FORMAT,
   decoderVersion: DECODER_VERSION,
+});
+
+export const COMPACT_PLAN_OUTPUT_PROTOCOL = Object.freeze({
+  format: COMPACT_PLAN_OUTPUT_FORMAT,
+  decoderVersion: COMPACT_PLAN_DECODER_VERSION,
 });
 
 const SHA256 = /^[0-9a-f]{64}$/i;
@@ -33,7 +41,9 @@ function summarizeOutputProtocol(value) {
   if (keys.length !== 2 || !keys.includes('format') || !keys.includes('decoder_version')) {
     throw new Error('Model export manifest output_protocol must contain only format and decoder_version');
   }
-  if (value.format !== MODEL_IR_OUTPUT_FORMAT || value.decoder_version !== MODEL_IR_DECODER_VERSION) {
+  const supported = (value.format === MODEL_IR_OUTPUT_FORMAT && value.decoder_version === MODEL_IR_DECODER_VERSION)
+    || (value.format === COMPACT_PLAN_OUTPUT_FORMAT && value.decoder_version === COMPACT_PLAN_DECODER_VERSION);
+  if (!supported) {
     throw new Error(`Unsupported model output protocol ${value.format ?? 'unknown'}/${value.decoder_version ?? 'unknown'}`);
   }
   return Object.freeze({ format: value.format, decoderVersion: value.decoder_version });
@@ -41,10 +51,14 @@ function summarizeOutputProtocol(value) {
 
 export function validateOutputProtocol(value, name = 'output protocol') {
   if (!value || typeof value !== 'object' || Array.isArray(value)
-      || ![JSON_OUTPUT_FORMAT, MODEL_IR_OUTPUT_FORMAT].includes(value.format)) {
+      || ![JSON_OUTPUT_FORMAT, MODEL_IR_OUTPUT_FORMAT, COMPACT_PLAN_OUTPUT_FORMAT].includes(value.format)) {
     throw new Error(`${name} has an unsupported format`);
   }
-  const expectedDecoder = value.format === MODEL_IR_OUTPUT_FORMAT ? MODEL_IR_DECODER_VERSION : DECODER_VERSION;
+  const expectedDecoder = value.format === MODEL_IR_OUTPUT_FORMAT
+    ? MODEL_IR_DECODER_VERSION
+    : value.format === COMPACT_PLAN_OUTPUT_FORMAT
+      ? COMPACT_PLAN_DECODER_VERSION
+      : DECODER_VERSION;
   if (value.decoderVersion !== expectedDecoder) throw new Error(`${name} has an incompatible decoder version`);
   return Object.freeze({ format: value.format, decoderVersion: value.decoderVersion });
 }
@@ -114,6 +128,7 @@ export function summarizeManifest(manifest, { manifestUrl, manifestSha256 = null
     generationConfig: checkpoint['generation_config.json'],
     onnx: selectedOnnxName ? artifacts[selectedOnnxName] : undefined,
     weights: weightsName ? artifacts[weightsName] : undefined,
+    hybridOnnx: artifacts[`onnx/model_hybrid_${dtypeToken}.onnx`],
   };
   for (const [name, hash] of Object.entries(hashes)) {
     if (hash != null && !SHA256.test(hash)) throw new Error(`Invalid ${name} hash in model export manifest`);
@@ -161,19 +176,34 @@ export function validateLoadedIdentity(request, loaded) {
       throw new Error('Loaded model manifest decoder does not match its output protocol');
     }
     validateCheckpointProfile(manifest.compatibilityProfile, 'Loaded model compatibility profile');
+    if (request.config.outputProtocol != null) {
+      const configuredProtocol = validateOutputProtocol(request.config.outputProtocol, 'Local model configured output protocol');
+      if (!protocolEqual(configuredProtocol, expectedProtocol)) {
+        throw new Error('Local model configured output protocol does not match its export manifest');
+      }
+    }
     manifest = deepFreeze({ ...structuredClone(manifest), outputProtocol: expectedProtocol });
   } else if (manifest != null) {
     throw new Error('Remote model unexpectedly reported a local export manifest');
+  } else if (request.config.outputProtocol != null) {
+    expectedProtocol = validateOutputProtocol(request.config.outputProtocol, 'Remote model configured output protocol');
+    if (!protocolEqual(expectedProtocol, DEFAULT_OUTPUT_PROTOCOL) && !protocolEqual(expectedProtocol, COMPACT_PLAN_OUTPUT_PROTOCOL)) {
+      throw new Error('Remote model output protocol must be the default protocol or an explicit compact-plan protocol');
+    }
   }
-  const outputProtocol = loaded.outputProtocol == null && protocolEqual(expectedProtocol, DEFAULT_OUTPUT_PROTOCOL)
-    ? DEFAULT_OUTPUT_PROTOCOL
+  const outputProtocol = loaded.outputProtocol == null
+    ? (request.config.local
+        ? (protocolEqual(expectedProtocol, DEFAULT_OUTPUT_PROTOCOL)
+            ? DEFAULT_OUTPUT_PROTOCOL
+            : validateOutputProtocol(loaded.outputProtocol, 'Loaded model output protocol'))
+        : expectedProtocol)
     : validateOutputProtocol(loaded.outputProtocol, 'Loaded model output protocol');
   if (request.config.local) {
     if (!protocolEqual(outputProtocol, expectedProtocol)) {
       throw new Error('Loaded model output protocol does not match its manifest');
     }
-  } else if (!protocolEqual(outputProtocol, DEFAULT_OUTPUT_PROTOCOL)) {
-    throw new Error('Remote model cannot select a non-default output protocol without a validated export manifest');
+  } else if (!protocolEqual(outputProtocol, expectedProtocol)) {
+    throw new Error('Remote model output protocol does not match its validated model configuration');
   }
   return deepFreeze({
     key: request.requestedKey,
@@ -225,6 +255,56 @@ function sameDecoderStats(left, right) {
   return DECODER_STAT_FIELDS.every((field) => left[field] === right[field]);
 }
 
+const FAST_DECODER_TELEMETRY_SPEC = Object.freeze({
+  modelVariant: 'string',
+  hybridFallbackReason: 'nullable-string',
+  warmupMs: 'nullable-number',
+  available: 'boolean',
+  unavailableReason: 'nullable-string',
+  kvCacheHitLen: 'nullable-number',
+  kvCacheSlot: 'nullable-string',
+  forwardTotalMs: 'nullable-number',
+  argmaxTotalMs: 'nullable-number',
+  trackerTotalMs: 'nullable-number',
+  hasGpuArgMax: 'nullable-boolean',
+  specEnabled: 'nullable-boolean',
+  specForwardSteps: 'nullable-number',
+  specDraftedTokens: 'nullable-number',
+  specAcceptedTokens: 'nullable-number',
+  specCropCount: 'nullable-number',
+  specCropTotalMs: 'nullable-number',
+  specTokensPerStep: 'nullable-number',
+  activeVocabSize: 'nullable-number',
+});
+
+function validateFastDecoderTelemetry(value) {
+  if (value == null) return null;
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Generation fast-decoder telemetry is invalid');
+  }
+  const normalized = {};
+  for (const [key, fieldValue] of Object.entries(value)) {
+    const expected = FAST_DECODER_TELEMETRY_SPEC[key];
+    if (!expected) throw new Error(`Generation fast-decoder telemetry contains unsupported field "${key}"`);
+    if (fieldValue === undefined) continue;
+    if (expected === 'string') {
+      if (typeof fieldValue !== 'string' || !fieldValue) throw new Error(`Generation fast-decoder telemetry.${key} must be a non-empty string`);
+    } else if (expected === 'nullable-string') {
+      if (fieldValue !== null && typeof fieldValue !== 'string') throw new Error(`Generation fast-decoder telemetry.${key} must be a string or null`);
+    } else if (expected === 'boolean') {
+      if (typeof fieldValue !== 'boolean') throw new Error(`Generation fast-decoder telemetry.${key} must be a boolean`);
+    } else if (expected === 'nullable-boolean') {
+      if (fieldValue !== null && typeof fieldValue !== 'boolean') throw new Error(`Generation fast-decoder telemetry.${key} must be a boolean or null`);
+    } else if (expected === 'nullable-number') {
+      if (fieldValue !== null && (!Number.isFinite(fieldValue) || fieldValue < 0)) {
+        throw new Error(`Generation fast-decoder telemetry.${key} must be a finite non-negative number or null`);
+      }
+    }
+    normalized[key] = fieldValue;
+  }
+  return Object.freeze(normalized);
+}
+
 export function validateGenerationMetrics(loaded, metrics) {
   if (!metrics || typeof metrics !== 'object' || Array.isArray(metrics)) {
     throw new Error('Generation metrics are missing or invalid');
@@ -232,16 +312,26 @@ export function validateGenerationMetrics(loaded, metrics) {
   validateOutputProtocol(loaded?.outputProtocol, 'Loaded generation output protocol');
   const protocol = loaded.outputProtocol;
   const json = protocolEqual(protocol, DEFAULT_OUTPUT_PROTOCOL);
+  const compactPlan = protocolEqual(protocol, COMPACT_PLAN_OUTPUT_PROTOCOL);
   const legacyJson = json && metrics.outputProtocol == null && metrics.decoderVersion == null;
   const allowedDecoding = json
     ? new Set(['json-object-greedy', 'satsuki-schema-greedy'])
-    : new Set(['satsuki-model-prefix-greedy']);
+    : compactPlan
+      ? new Set(['satsuki-compact-plan-webgpu-fast', 'satsuki-compact-plan-greedy'])
+      : new Set(['satsuki-model-prefix-greedy']);
+
+  if (!compactPlan && metrics.fastDecoder != null) {
+    throw new Error('Generation fast-decoder telemetry is only valid for compact-plan output protocol');
+  }
+  const fastDecoder = compactPlan ? validateFastDecoderTelemetry(metrics.fastDecoder) : null;
 
   if (legacyJson) {
     if (metrics.decoding != null && !allowedDecoding.has(metrics.decoding)) {
       throw new Error('Generation metrics decoding mode does not match the loaded JSON protocol');
     }
-    if (metrics.modelIrDecoding != null) throw new Error('Legacy JSON generation metrics contain Model IR decoder metrics');
+    if (metrics.modelIrDecoding != null || metrics.compactPlanDecoding != null) {
+      throw new Error('Legacy JSON generation metrics contain non-JSON decoder metrics');
+    }
     // Compatibility for workers predating satsuki-worker-stages/1. Once a
     // receipt is present it is still validated fail-closed.
     if (metrics.workerStages != null) validateWorkerStageReceipt(metrics.workerStages);
@@ -255,12 +345,25 @@ export function validateGenerationMetrics(loaded, metrics) {
   if (!validDecoderStats(metrics.decoderMetrics)) throw new Error('Generation decoder metrics are missing or invalid');
   const workerStages = validateWorkerStageReceipt(metrics.workerStages);
   if (workerStages.tokens.output !== metrics.outputTokens) throw new Error('Generation worker stage output token count does not match metrics');
-  const protocolMetrics = json ? metrics.jsonDecoding : metrics.modelIrDecoding;
-  const wrongMetrics = json ? metrics.modelIrDecoding : metrics.jsonDecoding;
-  if (!validDecoderStats(protocolMetrics) || wrongMetrics != null || !sameDecoderStats(metrics.decoderMetrics, protocolMetrics)) {
+  const protocolMetrics = json
+    ? metrics.jsonDecoding
+    : compactPlan
+      ? metrics.compactPlanDecoding
+      : metrics.modelIrDecoding;
+  const hasWrongMetrics = json
+    ? metrics.modelIrDecoding != null || metrics.compactPlanDecoding != null
+    : compactPlan
+      ? metrics.jsonDecoding != null || metrics.modelIrDecoding != null
+      : metrics.jsonDecoding != null || metrics.compactPlanDecoding != null;
+  if (!validDecoderStats(protocolMetrics) || hasWrongMetrics || !sameDecoderStats(metrics.decoderMetrics, protocolMetrics)) {
     throw new Error('Generation decoder metrics do not match the loaded output protocol');
   }
-  return Object.freeze({ ...metrics, outputProtocol: protocol, workerStages });
+  return Object.freeze({
+    ...metrics,
+    outputProtocol: protocol,
+    workerStages,
+    ...(fastDecoder ? { fastDecoder } : {}),
+  });
 }
 
 export function createGenerationReceipt(loadedIdentity) {

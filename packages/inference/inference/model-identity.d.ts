@@ -30,6 +30,7 @@ export function summarizeManifest(manifest: any, { manifestUrl, manifestSha256, 
         generationConfig: any;
         onnx: any;
         weights: any;
+        hybridOnnx: any;
     }>;
     artifacts: Readonly<{
         onnx: any;
@@ -64,7 +65,13 @@ export const DECODER_VERSION: "satsuki-json-prefix-v1";
 export const JSON_OUTPUT_FORMAT: "satsuki-response/1";
 export const MODEL_IR_OUTPUT_FORMAT: "satsuki-model/0";
 export const MODEL_IR_DECODER_VERSION: "satsuki-model-prefix-v1";
+export const COMPACT_PLAN_OUTPUT_FORMAT: "satsuki-compact-plan/1";
+export const COMPACT_PLAN_DECODER_VERSION: "satsuki-compact-plan-greedy-v1";
 export const DEFAULT_OUTPUT_PROTOCOL: Readonly<{
     format: "satsuki-response/1";
     decoderVersion: "satsuki-json-prefix-v1";
+}>;
+export const COMPACT_PLAN_OUTPUT_PROTOCOL: Readonly<{
+    format: "satsuki-compact-plan/1";
+    decoderVersion: "satsuki-compact-plan-greedy-v1";
 }>;

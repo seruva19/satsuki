@@ -1,4 +1,5 @@
 import { assertJsonData } from '@satsuki/ir/contracts/capabilities.js';
+import { validateOutputProtocol } from './model-identity.js';
 
 function assertNonEmptyString(value, name) {
   if (typeof value !== 'string' || !value) throw new TypeError(`${name} must be a non-empty string`);
@@ -53,6 +54,41 @@ function validateWebGpuFeatures(config) {
   }
 }
 
+
+function validateConfiguredOutputProtocol(value) {
+  if (value == null) return null;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('model config outputProtocol must be an object');
+  }
+  try {
+    return validateOutputProtocol(value, 'model config outputProtocol');
+  } catch (error) {
+    throw new TypeError(error.message);
+  }
+}
+
+function validateFastDecoderOptions(value) {
+  if (value == null) return;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new TypeError('model config fastDecoder must be an object');
+  }
+  const allowed = ['enabled', 'preferHybrid', 'speculative', 'maxDraftTokens', 'warmup', 'warmupSystemPrompt'];
+  for (const key of Object.keys(value)) {
+    if (!allowed.includes(key)) throw new TypeError(`model config fastDecoder.${key} is unknown`);
+  }
+  for (const key of ['enabled', 'preferHybrid', 'speculative', 'warmup']) {
+    if (value[key] != null && typeof value[key] !== 'boolean') {
+      throw new TypeError(`model config fastDecoder.${key} must be a boolean`);
+    }
+  }
+  if (value.maxDraftTokens != null && (!Number.isSafeInteger(value.maxDraftTokens) || value.maxDraftTokens < 1 || value.maxDraftTokens > 64)) {
+    throw new TypeError('model config fastDecoder.maxDraftTokens must be an integer from 1 to 64');
+  }
+  if (value.warmupSystemPrompt != null && typeof value.warmupSystemPrompt !== 'string') {
+    throw new TypeError('model config fastDecoder.warmupSystemPrompt must be a string');
+  }
+}
+
 function snapshotConfig(config) {
   assertJsonData(config, 'model config');
   const copy = structuredClone(config);
@@ -91,8 +127,11 @@ export function createModelResolver(modelRegistry, defaultModelKey) {
 export function validateResolvedModelRequest(request) {
   assertNonEmptyString(request?.requestedKey, 'requestedKey');
   assertNonEmptyString(request?.resolvedKey, 'resolvedKey');
-  const config = request?.config;
+  let config = request?.config;
   if (!config || config.key !== request.resolvedKey) throw new Error('Resolved model config key does not match resolvedKey');
+  const outputProtocol = validateConfiguredOutputProtocol(config.outputProtocol);
+  if (outputProtocol) config = { ...config, outputProtocol };
+  validateFastDecoderOptions(config.fastDecoder);
   for (const field of ['repo', 'dtype', 'device']) assertNonEmptyString(config[field], `model config ${field}`);
   if (config.aliasFor) throw new Error('Resolved model config cannot be an alias');
   if (config.local) {
