@@ -14,6 +14,7 @@ import {
   buildKvCropOnnxBytes,
   cropCpuKvMap,
   createHybridSpeculativeDrafter,
+  prepareRequestSpecContext,
 } from '../showcase/speculative-helpers.js';
 import { buildSatsukiMessages } from '../training/data/satsuki-vocab.mjs';
 import {
@@ -1040,4 +1041,211 @@ test('buildActiveExtraVocabIds covers space-delimited symbol+quote boundary toke
       assert.ok(extraSet.has(tid), `Expected token ${tid} (${JSON.stringify(tok.decode([tid]))}) in extraSet`);
     }
   }
+});
+
+test('warmup({ systemPrompt }) populates systemCache and avoids extra prefill on first generate()', async () => {
+  const localModelRoot = resolve('artifacts');
+  const modelDir = resolve(localModelRoot, 'satsuki-qwen3-0.6b-webgpu');
+  if (!existsSync(resolve(modelDir, 'tokenizer.json'))) return;
+
+  env.allowRemoteModels = false;
+  env.allowLocalModels = true;
+  env.localModelPath = `${localModelRoot}/`;
+  const tok = await AutoTokenizer.from_pretrained('satsuki-qwen3-0.6b-webgpu');
+
+  const endIds = Array.from(tok.encode('\nend', { add_special_tokens: false }), Number);
+  const runLog = [];
+  const liveGpuTensors = new Set();
+  const vocabSize = 151936;
+  const session = {
+    inputNames: ['input_ids', 'attention_mask', 'past_key_values.0.key', 'past_key_values.0.value'],
+    outputNames: ['logits', 'present.0.key', 'present.0.value'],
+    inputMetadata: [{ name: 'past_key_values.0.key', shape: ['batch_size', 2, 'past_seq', 4] }],
+    async run(feeds) {
+      const stepIds = Array.from(feeds.input_ids.data, Number);
+      const pastLen = feeds['past_key_values.0.key'].dims[2];
+      runLog.push({ pastLen, stepLen: stepIds.length });
+      const rows = stepIds.length;
+      const logits = new Uint16Array(rows * vocabSize);
+      const nextTok = stepIds[stepIds.length - 1] === endIds[0] && endIds.length > 1 ? endIds[1] : endIds[0];
+      for (let r = 0; r < rows; r += 1) {
+        logits[r * vocabSize + nextTok] = 0x3c00;
+      }
+      const makeGpu = () => {
+        const t = {
+          type: 'float16',
+          data: new Uint16Array(1 * 2 * (pastLen + stepIds.length) * 4),
+          dims: [1, 2, pastLen + stepIds.length, 4],
+          location: 'gpu-buffer',
+          dispose() { liveGpuTensors.delete(t); },
+        };
+        liveGpuTensors.add(t);
+        return t;
+      };
+      return {
+        logits: { dims: [1, rows, vocabSize], data: logits, location: 'cpu', dispose() {} },
+        'present.0.key': makeGpu(),
+        'present.0.value': makeGpu(),
+      };
+    },
+  };
+
+  const sysPrompt = 'Translate the English request into exactly one canonical line Plan DSL Satsuki Compact Plan and no prose. Use only version satsuki-compact-plan/1. Outcomes: create,edit,ambiguous,unsupported.';
+  const decoder = createFastWebGpuDecoder({
+    model: { sessions: { model: session }, config: { num_hidden_layers: 1, num_key_value_heads: 2, head_dim: 4 } },
+    tokenizer: tok,
+    TensorCtor: Tensor,
+    systemPrompt: sysPrompt,
+    speculative: false,
+  });
+
+  await decoder.warmup();
+  const stats = decoder.getCacheStats();
+  assert.ok(stats.systemSeqLen >= 32, `expected systemSeqLen >= 32, got ${stats.systemSeqLen}`);
+
+  const callsBeforeGen = runLog.length;
+  const messages = [
+    { role: 'system', content: sysPrompt },
+    { role: 'user', content: 'Context: {"state":{}}\nRequest: create card' },
+  ];
+  const res = await decoder.generate({ messages, maxNewTokens: 8, speculative: false });
+  assert.equal(res.kvCacheSlot, 'system');
+  assert.equal(res.kvCacheHitLen, stats.systemSeqLen);
+  // First call after warmup should immediately start from matched systemSeqLen (no redundant system prefill).
+  assert.equal(runLog[callsBeforeGen].pastLen, stats.systemSeqLen);
+  decoder.dispose();
+  assert.equal(liveGpuTensors.size, 0);
+});
+
+test('prepareRequestSpecContext + createHybridSpeculativeDrafter drafts exact DSL slots and degrades safely', async () => {
+  const safeDrafter = createHybridSpeculativeDrafter({ maxDraftTokens: 7 });
+  assert.equal(prepareRequestSpecContext({ tokenizer: {}, messages: [] }), null);
+  assert.ok(Array.isArray(safeDrafter.draft([1, 2], [82], 7, null)));
+
+  const localModelRoot = resolve('artifacts');
+  const modelDir = resolve(localModelRoot, 'satsuki-qwen3-0.6b-webgpu');
+  if (!existsSync(resolve(modelDir, 'tokenizer.json'))) return;
+
+  env.allowRemoteModels = false;
+  env.allowLocalModels = true;
+  env.localModelPath = `${localModelRoot}/`;
+  const tok = await AutoTokenizer.from_pretrained('satsuki-qwen3-0.6b-webgpu');
+  const enc = (s) => Array.from(tok.encode(s, { add_special_tokens: false }), Number);
+
+  const messages = [
+    { role: 'system', content: 'sys' },
+    {
+      role: 'user',
+      content: 'Context: {"actions":["applyFilters"],"candidateIds":["main-card"],"scene":{"id":"hero-heading","type":"heading"},"state":{"filters":{"inStock":false,"minScore":50,"query":"","status":"All"}}}\nRequest: create a column with input "Search" slider "Min Score" from 0 to 100 and button "Apply Filters"',
+    },
+  ];
+  const reqCtx = prepareRequestSpecContext({ tokenizer: tok, messages });
+  assert.ok(reqCtx);
+
+  // bind= on slider line should score number field filters.minScore and match partial prefix " bind=f"
+  const genBindPrefix = enc('slider label="Min Score" bind=f');
+  const draftBind = safeDrafter.draft([], genBindPrefix, 7, reqCtx);
+  assert.equal(tok.decode(draftBind, { skip_special_tokens: false }), 'ilters.minScore');
+
+  // bind= on toggle line should prefer boolean field filters.inStock
+  const genToggle = enc('toggle label="Enabled" bind');
+  const draftToggle = safeDrafter.draft([], genToggle, 7, reqCtx);
+  assert.equal(tok.decode(draftToggle, { skip_special_tokens: false }), '=filters.inStock');
+
+  // action= should draft action name
+  const genAction = enc('button label="Apply Filters" action');
+  const draftAction = safeDrafter.draft([], genAction, 7, reqCtx);
+  assert.equal(tok.decode(draftAction, { skip_special_tokens: false }), '=applyFilters');
+
+  // label=" should draft quoted string
+  const genQuote = enc('input label="');
+  const draftQuote = safeDrafter.draft([], genQuote, 7, reqCtx);
+  assert.equal(tok.decode(draftQuote, { skip_special_tokens: false }), 'Search"');
+
+  // scene edit verb should draft scene ID
+  const genScene = enc('satsuki-compact-plan/1 edit\nset');
+  const draftScene = safeDrafter.draft([], genScene, 7, reqCtx);
+  assert.equal(tok.decode(draftScene, { skip_special_tokens: false }), ' hero-heading');
+});
+
+test('createFastWebGpuDecoder speculative parity holds with maxDraftTokens = 7 across full accept, partial, and 0-accept', async () => {
+  const baseTok = createMockTokenizer([
+    [82, 'satsuki-compact-plan/1'],
+    [10, ' create column\n'],
+    [11, 'text'],
+    [12, ' text="'],
+    [13, 'hi'],
+    [14, ' there'],
+    [15, '"'],
+    [16, '\nend'],
+    [17, 'extra'],
+  ]);
+  const mockTok = {
+    ...baseTok,
+    apply_chat_template(_messages, opts) {
+      if (opts?.tokenize === false) return '<|im_start|>system\nsys<|im_end|>\n<|im_start|>user\nhi<|im_end|>\n';
+      return { input_ids: new Tensor('int64', BigInt64Array.from([1, 2, 3, 4], BigInt), [1, 4]) };
+    },
+  };
+  const seq = [10, 11, 12, 13, 14, 15, 16]; // emit all 7 tokens with full speculative verify
+  const vocab = 64;
+  const liveGpuTensors = new Set();
+  const session = {
+    inputNames: ['input_ids', 'attention_mask', 'past_key_values.0.key', 'past_key_values.0.value'],
+    outputNames: ['logits', 'present.0.key', 'present.0.value'],
+    inputMetadata: [{ name: 'past_key_values.0.key', shape: ['batch_size', 2, 'past_seq', 4] }],
+    async run(feeds) {
+      const stepIds = Array.from(feeds.input_ids.data, Number);
+      const pastLen = feeds['past_key_values.0.key'].dims[2];
+      const logits = new Uint16Array(stepIds.length * vocab);
+      for (let r = 0; r < stepIds.length; r += 1) {
+        const cur = stepIds[r];
+        const next = cur === 82 ? 10 : (seq.includes(cur) && seq.indexOf(cur) + 1 < seq.length ? seq[seq.indexOf(cur) + 1] : 17);
+        logits[r * vocab + next] = 0x3c00;
+      }
+      const makeGpu = () => {
+        const t = {
+          type: 'float16',
+          data: new Uint16Array(1 * 2 * (pastLen + stepIds.length) * 4),
+          dims: [1, 2, pastLen + stepIds.length, 4],
+          location: 'gpu-buffer',
+          dispose() { liveGpuTensors.delete(t); },
+        };
+        liveGpuTensors.add(t);
+        return t;
+      };
+      return {
+        logits: { dims: [1, stepIds.length, vocab], data: logits, location: 'cpu', dispose() {} },
+        'present.0.key': makeGpu(),
+        'present.0.value': makeGpu(),
+      };
+    },
+  };
+
+  let draftPhase = 0;
+  const customDrafter = {
+    draft() {
+      draftPhase += 1;
+      if (draftPhase === 1) return [20, 21, 22, 23, 24, 25, 26]; // 0-accept 7-tok mismatch -> crop
+      return [12, 13, 14, 15, 16, 17, 17]; // partial accept 5/7 then stop at 16 ('\nend')
+    },
+  };
+  const decoder = createFastWebGpuDecoder({
+    model: { sessions: { model: session }, config: { num_hidden_layers: 1, num_key_value_heads: 2, head_dim: 4 } },
+    tokenizer: mockTok,
+    TensorCtor: Tensor,
+    forcedPrefixIds: [82],
+    maxDraftTokens: 7,
+    specDrafter: customDrafter,
+    cropKvFn: cropCpuKvMap,
+  });
+
+  const messages = [{ role: 'system', content: 'sys' }, { role: 'user', content: 'hi' }];
+  const reg = await decoder.generate({ messages, maxNewTokens: 20, useKvCache: false, speculative: false });
+  const spec = await decoder.generate({ messages, maxNewTokens: 20, useKvCache: false, speculative: true });
+  assert.deepEqual(spec.generatedTokenIds, reg.generatedTokenIds);
+  assert.equal(spec.specDraftedTokens, 14);
+  assert.equal(spec.specCropCount, 1);
+  decoder.dispose();
+  assert.equal(liveGpuTensors.size, 0);
 });

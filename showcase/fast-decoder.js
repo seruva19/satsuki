@@ -9,6 +9,7 @@ import {
   buildKvCropOnnxBytes,
   cropCpuKvMap,
   createHybridSpeculativeDrafter,
+  prepareRequestSpecContext,
 } from './speculative-helpers.js';
 
 /**
@@ -165,9 +166,10 @@ export function createFastWebGpuDecoder({
   TensorCtor,
   eosIds = [151645, 151643],
   forcedPrefixIds = null,
+  systemPrompt = null,
   maxCachedSceneTokens = 1536,
   speculative = true,
-  maxDraftTokens = 5,
+  maxDraftTokens = 7,
   specMinConfidence = 0.55,
   specDrafter = null,
   cropKvFn = null,
@@ -363,7 +365,7 @@ export function createFastWebGpuDecoder({
     return localIdx;
   }
 
-  async function warmup() {
+  async function warmup({ systemPrompt: overrideSystemPrompt = systemPrompt } = {}) {
     const t0 = performance.now();
     const warmTokens = forcedPrefixIds?.length >= 2 && forcedPrefixIds.length <= 8
       ? forcedPrefixIds
@@ -371,7 +373,39 @@ export function createFastWebGpuDecoder({
     const warmExtraIds = hasExtraVocabIds ? [0] : null;
     let curKv = null;
     try {
-      const feeds0 = buildFeeds(warmTokens, warmTokens.length, null, 0, dummyExtraVocabTensor);
+      if (
+        typeof overrideSystemPrompt === 'string' &&
+        overrideSystemPrompt.length > 0 &&
+        typeof tokenizer?.apply_chat_template === 'function'
+      ) {
+        const dummyMsgs = [
+          { role: 'system', content: overrideSystemPrompt },
+          { role: 'user', content: 'x' },
+        ];
+        const dummyChat = tokenizer.apply_chat_template(dummyMsgs, {
+          add_generation_prompt: true,
+          enable_thinking: false,
+          tokenize: true,
+          return_dict: true,
+          return_tensors: 'pt',
+        });
+        const dummyFullIds = Array.from(dummyChat.input_ids.data, Number);
+        const { systemPrefixIds } = extractContextPrefixIds(tokenizer, dummyMsgs, dummyFullIds);
+        if (systemPrefixIds && systemPrefixIds.length >= 32) {
+          disposeCacheSlot(systemCache);
+          systemCache = null;
+          const sysFeeds = buildFeeds(systemPrefixIds, systemPrefixIds.length, null, 0);
+          const sysOut = await session.run(sysFeeds);
+          const sysKv = extractPresentAsPast(sysOut);
+          disposeNonKvOutputs(sysOut);
+          systemCache = { tokenIds: systemPrefixIds, kv: sysKv, seqLen: systemPrefixIds.length };
+        }
+      }
+
+      const baseKv = systemCache?.kv ?? null;
+      const baseLen = systemCache?.seqLen ?? 0;
+      const afterPrefillLen = baseLen + warmTokens.length;
+      const feeds0 = buildFeeds(warmTokens, afterPrefillLen, baseKv, baseLen, dummyExtraVocabTensor);
       const out0 = await session.run(feeds0);
       const logitsSeqOut = out0.logits?.dims?.length >= 2 ? out0.logits.dims.at(-2) : 1;
       supportsSpecLogits = Boolean(!hasGpuArgMax && logitsSeqOut === warmTokens.length);
@@ -379,7 +413,7 @@ export function createFastWebGpuDecoder({
       curKv = extractPresentAsPast(out0);
       disposeNonKvOutputs(out0);
 
-      const feeds1 = buildFeeds([nextTok], warmTokens.length + 1, curKv, warmTokens.length, dummyExtraVocabTensor);
+      const feeds1 = buildFeeds([nextTok], afterPrefillLen + 1, curKv, afterPrefillLen, dummyExtraVocabTensor);
       const out1 = await session.run(feeds1);
       const nextTok2 = await selectTokenFromOutputs(out1, warmExtraIds, eosSet);
       disposeTransientKv(curKv, getProtectedSet());
@@ -388,9 +422,15 @@ export function createFastWebGpuDecoder({
 
       if (defaultSpeculative && supportsSpecLogits) {
         await getCropSession();
-        const verifyCount = Math.min(maxDraftTokens + 1, 6);
+        const verifyCount = Math.min(maxDraftTokens + 1, 8);
         const verifyToks = new Array(verifyCount).fill(nextTok2);
-        const verifyFeeds = buildFeeds(verifyToks, warmTokens.length + 1 + verifyCount, curKv, warmTokens.length + 1, dummyExtraVocabTensor);
+        const verifyFeeds = buildFeeds(
+          verifyToks,
+          afterPrefillLen + 1 + verifyCount,
+          curKv,
+          afterPrefillLen + 1,
+          dummyExtraVocabTensor,
+        );
         const outVerify = await session.run(verifyFeeds);
         await selectTokenFromOutputs(outVerify, warmExtraIds, eosSet);
         disposeTransientKv(curKv, getProtectedSet());
@@ -398,7 +438,7 @@ export function createFastWebGpuDecoder({
         curKv = verifyKv;
         disposeNonKvOutputs(outVerify);
 
-        const cropped = await cropKv(verifyKv, warmTokens.length + 1);
+        const cropped = await cropKv(verifyKv, afterPrefillLen + 1);
         disposeTransientKv(verifyKv, getProtectedSet());
         curKv = cropped;
       }
@@ -621,6 +661,9 @@ export function createFastWebGpuDecoder({
       trackerTotalMs += performance.now() - tt0;
 
       // Pre-allocated buffers for the decode / speculative-verify loop
+      const requestSpecContext = useSpec
+        ? prepareRequestSpecContext({ tokenizer, messages, promptIds, eosIds })
+        : null;
       const maxStepTokens = maxDraftTokens + 1;
       const stepIdsBuf = new BigInt64Array(maxStepTokens);
       const maxTotalLen = promptIds.length + effectiveMaxNewTokens + maxStepTokens;
@@ -635,7 +678,7 @@ export function createFastWebGpuDecoder({
       ) {
         const remaining = effectiveMaxNewTokens - decodeStepIds.length;
         const draft = useSpec && remaining > 1
-          ? drafter.draft(promptIds, allGeneratedIds, Math.min(maxDraftTokens, remaining - 1))
+          ? drafter.draft(promptIds, allGeneratedIds, Math.min(maxDraftTokens, remaining - 1), requestSpecContext)
           : [];
         const stepLen = 1 + draft.length;
         specForwardSteps += 1;

@@ -1,4 +1,5 @@
 import { AutoModelForCausalLM, AutoTokenizer, Tensor, env } from '@huggingface/transformers';
+import { SATSUKI_SYSTEM_PROMPT } from '../training/data/satsuki-vocab.mjs';
 import { createFastWebGpuDecoder } from './fast-decoder.js';
 import { createSingleFlightController, loadShowcaseWebGpuModel, resolveForcedPrefixIds } from './runtime-helpers.js';
 
@@ -53,11 +54,14 @@ self.onmessage = async (event) => {
       const progress_callback = (p) => {
         self.postMessage({ id, type: 'progress', payload: p });
       };
-      tokenizer = await AutoTokenizer.from_pretrained(modelId, { progress_callback });
-      const loaded = await loadShowcaseWebGpuModel(AutoModelForCausalLM, modelId, {
-        progress_callback,
-        preferHybrid: payload?.preferHybrid !== false,
-      });
+      const [loadedTokenizer, loaded] = await Promise.all([
+        AutoTokenizer.from_pretrained(modelId, { progress_callback }),
+        loadShowcaseWebGpuModel(AutoModelForCausalLM, modelId, {
+          progress_callback,
+          preferHybrid: payload?.preferHybrid !== false,
+        }),
+      ]);
+      tokenizer = loadedTokenizer;
       model = loaded.model;
       const modelVariant = loaded.modelVariant;
       forcedPrefixIds = resolveForcedPrefixIds(tokenizer);
@@ -71,6 +75,7 @@ self.onmessage = async (event) => {
         TensorCtor: Tensor,
         eosIds,
         forcedPrefixIds,
+        systemPrompt: SATSUKI_SYSTEM_PROMPT,
       });
 
       let warmupMs = 0;

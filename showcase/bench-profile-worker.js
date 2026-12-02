@@ -1,4 +1,5 @@
 import { AutoModelForCausalLM, AutoTokenizer, Tensor, env } from '@huggingface/transformers';
+import { SATSUKI_SYSTEM_PROMPT } from '../training/data/satsuki-vocab.mjs';
 import { createFastWebGpuDecoder } from './fast-decoder.js';
 import { loadShowcaseWebGpuModel, resolveForcedPrefixIds } from './runtime-helpers.js';
 
@@ -47,16 +48,25 @@ self.onmessage = async (event) => {
 
       const modelId = payload?.modelId ?? 'satsuki-qwen3-0.6b-webgpu';
       const tTok0 = performance.now();
-      tokenizer = await AutoTokenizer.from_pretrained(modelId);
-      const tokenizerLoadMs = +(performance.now() - tTok0).toFixed(2);
+      let tokenizerLoadMs = 0;
+      const tokPromise = AutoTokenizer.from_pretrained(modelId).then((res) => {
+        tokenizerLoadMs = +(performance.now() - tTok0).toFixed(2);
+        return res;
+      });
 
       const tMod0 = performance.now();
-      const loaded = await loadShowcaseWebGpuModel(AutoModelForCausalLM, modelId, {
+      let modelLoadMs = 0;
+      const modPromise = loadShowcaseWebGpuModel(AutoModelForCausalLM, modelId, {
         preferHybrid: payload?.preferHybrid !== false,
+      }).then((res) => {
+        modelLoadMs = +(performance.now() - tMod0).toFixed(2);
+        return res;
       });
+
+      const [loadedTokenizer, loaded] = await Promise.all([tokPromise, modPromise]);
+      tokenizer = loadedTokenizer;
       model = loaded.model;
       const modelVariant = loaded.modelVariant;
-      const modelLoadMs = +(performance.now() - tMod0).toFixed(2);
       forcedPrefixIds = resolveForcedPrefixIds(tokenizer);
       const eosRaw = model.generation_config?.eos_token_id ?? [151645, 151643];
       const eosIds = Array.isArray(eosRaw) ? eosRaw : [eosRaw];
@@ -68,6 +78,7 @@ self.onmessage = async (event) => {
         TensorCtor: Tensor,
         eosIds,
         forcedPrefixIds,
+        systemPrompt: SATSUKI_SYSTEM_PROMPT,
       });
 
       let warmupMs = 0;
